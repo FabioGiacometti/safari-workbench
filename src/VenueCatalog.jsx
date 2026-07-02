@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import VenueEditForm from './VenueEditForm.jsx'
+import VenueCreateForm from './VenueCreateForm.jsx'
 import { authClient } from './LoginForm.jsx'
 
 async function adminFetch(path, options = {}) {
@@ -657,7 +658,9 @@ export default function VenueCatalog() {
   // Detail + edit mode
   const [selectedId, setSelectedId] = useState(null)
   const [editMode, setEditMode]     = useState(false)
+  const [createMode, setCreateMode] = useState(false)
   const [saveResult, setSaveResult] = useState(null)
+  const [createResult, setCreateResult] = useState(null)
 
   // Debounce search
   const searchTimer = useRef(null)
@@ -708,7 +711,9 @@ export default function VenueCatalog() {
   function handleSelectVenue(id) {
     setSelectedId(id)
     setEditMode(false)
+    setCreateMode(false)
     setSaveResult(null)
+    setCreateResult(null)
   }
 
   function handleSaved(result) {
@@ -723,6 +728,14 @@ export default function VenueCatalog() {
     load()
   }
 
+  function handleCreated(result) {
+    setCreateResult(result)
+    setCreateMode(false)
+    setSelectedId(result.venue_id)
+    setOffset(0)
+    load()
+  }
+
   const totalPages  = Math.ceil(total / PAGE_SIZE)
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
 
@@ -734,6 +747,14 @@ export default function VenueCatalog() {
 
         {/* Header + filters */}
         <div className="px-3 py-2 border-b border-gray-200 flex-shrink-0 space-y-2">
+          {/* New venue */}
+          <button
+            onClick={() => { setCreateMode(true); setEditMode(false); setCreateResult(null); setSaveResult(null) }}
+            className="w-full text-[11px] px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 font-semibold"
+          >
+            + Nuevo venue
+          </button>
+
           {/* Search */}
           <input
             type="text"
@@ -891,9 +912,14 @@ export default function VenueCatalog() {
         </div>
       </div>
 
-      {/* RIGHT: detail or edit form */}
+      {/* RIGHT: detail, edit form, or create form */}
       <div className="flex-1 overflow-hidden bg-gray-50 flex flex-col">
-        {editMode && selectedId ? (
+        {createMode ? (
+          <VenueCreateForm
+            onCreated={handleCreated}
+            onCancel={() => setCreateMode(false)}
+          />
+        ) : editMode && selectedId ? (
           <EditPanel
             venueId={selectedId}
             onSaved={handleSaved}
@@ -901,6 +927,11 @@ export default function VenueCatalog() {
           />
         ) : (
           <>
+            {createResult && (
+              <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
+                ✓ Venue creado — {createResult.venue?.canonical_name}
+              </div>
+            )}
             {saveResult && (
               <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
                 ✓ Guardado — {saveResult.changes} campo(s) modificado(s)
