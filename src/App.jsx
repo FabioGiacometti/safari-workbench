@@ -16,6 +16,8 @@ import {
   conflictExplanation,
   conflictBadgeStyle,
   confidenceBand,
+  conflictTrustTier,
+  rawValuePatternKey,
   COPY,
 } from './conflict-meta.js'
 
@@ -55,6 +57,21 @@ async function apiFetch(path, method = 'GET', body = undefined) {
 
 function clusterKey(c) { return String(c.id) }
 
+// Groups an already-sorted conflict list by (provider, conflict_type), preserving
+// the existing priority-score order within each group. Group order follows the
+// order groups first appear in the input (i.e. still priority-driven overall).
+function groupConflicts(list) {
+  const groups = new Map()
+  for (const c of list) {
+    const key = rawValuePatternKey(c)
+    if (!groups.has(key)) {
+      groups.set(key, { key, provider: c.provider ?? '—', conflict_type: c.conflict_type ?? '—', items: [] })
+    }
+    groups.get(key).items.push(c)
+  }
+  return [...groups.values()]
+}
+
 function statusDotStyle(status, actionability) {
   if (status === 'resolution_failed')          return 'bg-red-500'
   if (status === 'in_review')                  return 'bg-blue-400'
@@ -68,12 +85,21 @@ function statusDotStyle(status, actionability) {
 // ClusterItem — left panel row
 // ---------------------------------------------------------------------------
 
-function ClusterItem({ cluster, isSelected, onClick }) {
+const TIER_DOT_COLOR = {
+  high:         'bg-green-500',
+  medium:       'bg-yellow-500',
+  low:          'bg-red-500',
+  no_candidate: 'bg-gray-300',
+  unknown:      'bg-gray-300',
+}
+
+function ClusterItem({ cluster, isSelected, onClick, batchMode, batchEligible, batchChecked, onToggleBatch }) {
   const actionability = conflictActionability(cluster.conflict_type)
   const conf = cluster.avg_confidence != null
     ? (cluster.avg_confidence * 100).toFixed(0) + '%'
     : '—'
   const subtype = cluster.conflict_type === 'UNMATCHED' ? unmatchedSubtype(cluster) : null
+  const tier = conflictTrustTier(cluster)
 
   return (
     <button
@@ -86,6 +112,26 @@ function ClusterItem({ cluster, isSelected, onClick }) {
       ].join(' ')}
     >
       <div className="flex items-center gap-2 mb-1">
+        {batchMode && (
+          batchEligible ? (
+            <input
+              type="checkbox"
+              checked={batchChecked}
+              onClick={e => e.stopPropagation()}
+              onChange={e => { e.stopPropagation(); onToggleBatch?.(cluster.id, e.target.checked) }}
+              className="flex-shrink-0"
+            />
+          ) : (
+            <span
+              className="w-3 h-3 flex-shrink-0 rounded-sm border border-gray-300"
+              title="Requiere revisión individual"
+            />
+          )
+        )}
+        <span
+          className={`w-2 h-2 rounded-full flex-shrink-0 ${TIER_DOT_COLOR[tier]}`}
+          title={`trust tier: ${tier}`}
+        />
         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDotStyle(cluster.status, actionability)}`} />
         <span className="text-gray-900 font-semibold truncate">
           {cluster.raw_value
@@ -913,11 +959,25 @@ export default function App({ session, onSignOut }) {
   const [eventsLoading, setEventsLoading]           = useState(false)
   const [ruleHistoryLoading, setRuleHistoryLoading] = useState(false)
   const [error, setError]                           = useState(null)
+  const [trustFilter, setTrustFilter]               = useState('all')
+  const [groupByPattern, setGroupByPattern]         = useState(false)
 
   // Derived counts for header
   const actionableCount    = conflicts.filter(c => isActionable(c.conflict_type)).length
   const discoveryCount     = conflicts.filter(c => isDiscovery(c.conflict_type)).length
   const nonActionableCount = conflicts.filter(c => isNonActionable(c.conflict_type)).length
+
+  // Trust-tier filter — derived, not stored, so it never drifts from `conflicts`
+  const visibleConflicts = trustFilter === 'all'
+    ? conflicts
+    : conflicts.filter(c => conflictTrustTier(c) === trustFilter)
+
+  const tierCounts = {
+    high:         conflicts.filter(c => conflictTrustTier(c) === 'high').length,
+    medium:       conflicts.filter(c => conflictTrustTier(c) === 'medium').length,
+    low:          conflicts.filter(c => conflictTrustTier(c) === 'low').length,
+    no_candidate: conflicts.filter(c => conflictTrustTier(c) === 'no_candidate').length,
+  }
 
   useEffect(() => {
     Promise.all([
@@ -934,6 +994,15 @@ export default function App({ session, onSignOut }) {
       setLoading(false)
     })
   }, [])
+
+  // Deselect if a filter change hides the currently-selected conflict —
+  // mirrors the same "if selected item disappears, deselect" pattern used
+  // in refreshClusters below.
+  useEffect(() => {
+    if (selected && !visibleConflicts.some(c => c.id === selected.id)) {
+      setSelected(null)
+    }
+  }, [trustFilter]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selected?.id) { setSampleEvents([]); return }
@@ -988,11 +1057,11 @@ export default function App({ session, onSignOut }) {
   }, [refreshClusters])
 
   const navigate = useCallback((dir) => {
-    if (!conflicts.length) return
-    const idx = selected ? conflicts.findIndex(c => c.id === selected.id) : -1
-    const next = conflicts[Math.max(0, Math.min(conflicts.length - 1, idx + dir))]
+    if (!visibleConflicts.length) return
+    const idx = selected ? visibleConflicts.findIndex(c => c.id === selected.id) : -1
+    const next = visibleConflicts[Math.max(0, Math.min(visibleConflicts.length - 1, idx + dir))]
     if (next) setSelected(next)
-  }, [conflicts, selected])
+  }, [visibleConflicts, selected])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -1094,12 +1163,65 @@ export default function App({ session, onSignOut }) {
             {refreshing ? '…' : '↻'}
           </button>
         </div>
+
+        {/* Trust-tier filter pills */}
+        <div className="px-3 py-2 border-b border-gray-200 flex flex-wrap gap-1">
+          {[
+            ['all',          COPY.filterAll,         conflicts.length],
+            ['high',         COPY.filterHighConf,    tierCounts.high],
+            ['medium',       COPY.filterMediumConf,  tierCounts.medium],
+            ['low',          COPY.filterLowConf,     tierCounts.low],
+            ['no_candidate', COPY.filterNoCandidate, tierCounts.no_candidate],
+          ].map(([key, label, count]) => (
+            <button
+              key={key}
+              onClick={() => setTrustFilter(key)}
+              className={[
+                'text-xs px-2 py-0.5 rounded-full border',
+                trustFilter === key
+                  ? 'bg-gray-900 text-white border-gray-900'
+                  : 'text-gray-500 border-gray-300 hover:border-gray-400',
+              ].join(' ')}
+            >
+              {label} ({count})
+            </button>
+          ))}
+          <button
+            onClick={() => setGroupByPattern(v => !v)}
+            className={[
+              'ml-auto text-xs px-2 py-0.5 rounded-full border',
+              groupByPattern
+                ? 'bg-gray-900 text-white border-gray-900'
+                : 'text-gray-500 border-gray-300 hover:border-gray-400',
+            ].join(' ')}
+            title={COPY.groupToggle}
+          >
+            {COPY.groupToggle}
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto">
-          {conflicts.length === 0 ? (
+          {visibleConflicts.length === 0 ? (
             <div className="px-4 py-6 text-xs text-gray-400 text-center">
               No open conflicts.
             </div>
-          ) : conflicts.map(c => (
+          ) : groupByPattern ? (
+            groupConflicts(visibleConflicts).map(group => (
+              <div key={group.key}>
+                <div className="px-4 py-1.5 bg-gray-50 border-b border-gray-200 text-xs text-gray-500 font-medium sticky top-0">
+                  {COPY.groupHeader(group.provider, group.conflict_type, group.items.length)}
+                </div>
+                {group.items.map(c => (
+                  <ClusterItem
+                    key={clusterKey(c)}
+                    cluster={c}
+                    isSelected={selected?.id === c.id}
+                    onClick={() => setSelected(c)}
+                  />
+                ))}
+              </div>
+            ))
+          ) : visibleConflicts.map(c => (
             <ClusterItem
               key={clusterKey(c)}
               cluster={c}

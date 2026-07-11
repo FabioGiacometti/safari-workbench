@@ -245,6 +245,22 @@ export function confidenceBand(score) {
   return               { band: 'low',    label: 'Confianza baja — verificar manualmente', color: 'red' }
 }
 
+// Trust tier for triage — distinguishes "zero candidates" (needs manual search
+// or a new geo entity) from a genuinely low-confidence single candidate, since
+// they require different operator actions.
+export function conflictTrustTier(cluster) {
+  if ((cluster.candidate_count ?? 0) === 0) return 'no_candidate'
+  return confidenceBand(cluster.avg_confidence).band
+}
+
+// Grouping key for surfacing same-class conflicts together (e.g. the
+// edenentradas UNMATCHED Argentine-venue cluster). Deliberately coarse —
+// (provider, conflict_type) is the only signal reliably available client-side;
+// no fuzzy geographic/string clustering is attempted here.
+export function rawValuePatternKey(cluster) {
+  return `${cluster.provider ?? '—'}::${cluster.conflict_type ?? '—'}`
+}
+
 // ---------------------------------------------------------------------------
 // Spanish UI copy — single source of truth for conflict resolution panel
 // ---------------------------------------------------------------------------
@@ -284,6 +300,17 @@ export const COPY = {
   dismiss:       'Ignorar',
   loading:       '…',
   errorGeneric:  'Ocurrió un error. Intentar de nuevo.',
+
+  // Trust-tier filter pills (triage)
+  filterAll:         'Todos',
+  filterHighConf:    'Alta confianza',
+  filterMediumConf:  'Confianza media',
+  filterLowConf:     'Confianza baja',
+  filterNoCandidate: 'Sin candidato',
+
+  // Grouping toggle + header
+  groupToggle: 'Agrupar por proveedor y tipo',
+  groupHeader: (provider, type, count) => `${provider} · ${type} · ${count} conflicto${count === 1 ? '' : 's'}`,
 }
 
 // ---------------------------------------------------------------------------
