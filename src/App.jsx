@@ -100,7 +100,7 @@ const TIER_DOT_COLOR = {
   unknown:      'bg-gray-300',
 }
 
-function ClusterItem({ cluster, isSelected, onClick, batchMode, batchEligible, batchChecked, onToggleBatch }) {
+function ClusterItem({ cluster, isSelected, onClick, batchMode, batchSelectable, batchEligible, batchChecked, onToggleBatch }) {
   const actionability = conflictActionability(cluster.conflict_type)
   const conf = cluster.avg_confidence != null
     ? (cluster.avg_confidence * 100).toFixed(0) + '%'
@@ -109,10 +109,16 @@ function ClusterItem({ cluster, isSelected, onClick, batchMode, batchEligible, b
   const tier = conflictTrustTier(cluster)
 
   return (
-    <button
+    // div[role=button] rather than <button>: the batch-mode checkbox is a
+    // descendant, and interactive content inside a <button> is invalid HTML —
+    // several browsers render such checkboxes unclickable.
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={e => { if (e.key === 'Enter') onClick() }}
       className={[
-        'w-full text-left px-4 py-3 border-b border-gray-200',
+        'w-full text-left px-4 py-3 border-b border-gray-200 cursor-pointer',
         'hover:bg-gray-50 transition-colors',
         isSelected ? 'bg-blue-50 border-l-2 border-l-blue-500' : 'border-l-2 border-l-transparent',
         actionability === 'non_actionable' ? 'opacity-60' : '',
@@ -120,18 +126,21 @@ function ClusterItem({ cluster, isSelected, onClick, batchMode, batchEligible, b
     >
       <div className="flex items-center gap-2 mb-1">
         {batchMode && (
-          batchEligible ? (
+          batchSelectable ? (
             <input
               type="checkbox"
               checked={batchChecked}
               onClick={e => e.stopPropagation()}
-              onChange={e => { e.stopPropagation(); onToggleBatch?.(cluster.id, e.target.checked) }}
-              className="flex-shrink-0"
+              onChange={e => onToggleBatch?.(cluster.id, e.target.checked)}
+              title={batchEligible
+                ? 'Verificado — el candidato coincide con los eventos'
+                : 'Sin verificación automática — se usará el candidato principal; revisá antes de confirmar'}
+              className={`flex-shrink-0 ${batchEligible ? '' : 'accent-amber-500'}`}
             />
           ) : (
             <span
-              className="w-3 h-3 flex-shrink-0 rounded-sm border border-gray-300"
-              title="Requiere revisión individual"
+              className="w-3 h-3 flex-shrink-0 rounded-sm border border-gray-300 bg-gray-100"
+              title="Sin candidato — no se puede resolver en lote"
             />
           )
         )}
@@ -168,7 +177,7 @@ function ClusterItem({ cluster, isSelected, onClick, batchMode, batchEligible, b
           </span>
         )}
       </div>
-    </button>
+    </div>
   )
 }
 
@@ -1108,6 +1117,22 @@ export default function App({ session, onSignOut }) {
     })
   }, [])
 
+  // Any visible row with at least one candidate can be batch-resolved (to its
+  // top candidate). Rows failing the automatic plausibility check remain
+  // checkable — the guard only controls pre-checking and flags them amber —
+  // so the operator can still batch-accept after their own review.
+  const batchSelectableIds = visibleConflicts
+    .filter(c => (c.candidate_entities?.length ?? 0) > 0)
+    .map(c => c.id)
+  const allBatchSelected = batchSelectableIds.length > 0 &&
+    batchSelectableIds.every(id => batchSelectedIds.has(id))
+  const unverifiedSelectedCount = [...batchSelectedIds]
+    .filter(id => !(batchEligibility.get(id)?.eligible)).length
+
+  const toggleSelectAll = useCallback((checked) => {
+    setBatchSelectedIds(checked ? new Set(batchSelectableIds) : new Set())
+  }, [batchSelectableIds.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+
 
   useEffect(() => {
     Promise.all([
@@ -1223,6 +1248,13 @@ export default function App({ session, onSignOut }) {
 
     const okCount = [...statusMap.values()].filter(s => s === 'ok').length
     setBatchSummary({ ok: okCount, fail: failures.length, failures })
+    // Drop resolved rows from the selection so the count doesn't go stale —
+    // only failures stay selected for retry.
+    setBatchSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const [id, s] of statusMap) if (s === 'ok') next.delete(id)
+      return next
+    })
     setBatchRunning(false)
     refreshClusters()
   }, [batchSelectedIds, conflicts, refreshClusters])
@@ -1392,9 +1424,26 @@ export default function App({ session, onSignOut }) {
         {/* Batch confirm bar */}
         {batchMode && (
           <div className="px-3 py-2 border-b border-gray-200 bg-blue-50">
+            <label className="flex items-center gap-2 mb-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allBatchSelected}
+                onChange={e => toggleSelectAll(e.target.checked)}
+                disabled={batchRunning || batchSelectableIds.length === 0}
+                data-testid="batch-select-all"
+              />
+              <span className="text-xs text-blue-700 font-medium">
+                {COPY.batchSelectAll(batchSelectableIds.length)}
+              </span>
+            </label>
             <p className="text-xs text-blue-700 mb-1.5">
               {COPY.batchSelected(batchSelectedIds.size)}
             </p>
+            {unverifiedSelectedCount > 0 && (
+              <p className="text-xs text-amber-700 mb-1.5" data-testid="batch-unverified-warning">
+                {COPY.batchUnverified(unverifiedSelectedCount)}
+              </p>
+            )}
             {batchSummary && (
               <p className={`text-xs mb-1.5 ${batchSummary.fail > 0 ? 'text-orange-700' : 'text-green-700'}`}>
                 {COPY.batchResult(batchSummary.ok, batchSummary.fail)}
@@ -1433,6 +1482,7 @@ export default function App({ session, onSignOut }) {
                     isSelected={selected?.id === c.id}
                     onClick={() => setSelected(c)}
                     batchMode={batchMode}
+                    batchSelectable={(c.candidate_entities?.length ?? 0) > 0}
                     batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
                     batchChecked={batchSelectedIds.has(c.id)}
                     onToggleBatch={toggleBatchSelection}
@@ -1447,6 +1497,7 @@ export default function App({ session, onSignOut }) {
               isSelected={selected?.id === c.id}
               onClick={() => setSelected(c)}
               batchMode={batchMode}
+              batchSelectable={(c.candidate_entities?.length ?? 0) > 0}
               batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
               batchChecked={batchSelectedIds.has(c.id)}
               onToggleBatch={toggleBatchSelection}

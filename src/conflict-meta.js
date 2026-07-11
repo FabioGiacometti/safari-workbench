@@ -511,6 +511,8 @@ export const COPY = {
   batchModeOff:        'Salir del modo lote',
   batchRequiresReview: 'Requiere revisión individual',
   batchSelected:       (n) => `${n} seleccionado${n === 1 ? '' : 's'}`,
+  batchSelectAll:      (n) => `Seleccionar todo (${n})`,
+  batchUnverified:     (n) => `${n} seleccionado${n === 1 ? '' : 's'} sin verificación automática — revisá antes de confirmar (se usará el candidato principal).`,
   batchConfirm:        (n) => `Confirmar lote (${n})`,
   batchConfirming:     'Procesando lote…',
   batchSignalCity:     'coincide con la ciudad del evento',
