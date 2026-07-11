@@ -270,6 +270,25 @@ export function conflictExplanation(cluster) {
 }
 
 // ---------------------------------------------------------------------------
+// Levenshtein similarity — rough name-mismatch detection.
+// Moved here from App.jsx so computeBatchEligibility (below) can reuse it
+// without a circular import.
+// ---------------------------------------------------------------------------
+
+export function stringSimilarity(a, b) {
+  const s = a.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
+  const t = b.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
+  if (s === t) return 1
+  const m = s.length, n = t.length
+  if (m === 0 || n === 0) return 0
+  const dp = Array.from({ length: m + 1 }, (_, i) => Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)))
+  for (let i = 1; i <= m; i++)
+    for (let j = 1; j <= n; j++)
+      dp[i][j] = s[i-1] === t[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
+  return 1 - dp[m][n] / Math.max(m, n)
+}
+
+// ---------------------------------------------------------------------------
 // Confidence bands
 // ---------------------------------------------------------------------------
 
@@ -294,6 +313,87 @@ export function conflictTrustTier(cluster) {
 // no fuzzy geographic/string clustering is attempted here.
 export function rawValuePatternKey(cluster) {
   return `${cluster.provider ?? '—'}::${cluster.conflict_type ?? '—'}`
+}
+
+// ---------------------------------------------------------------------------
+// Batch-accept eligibility — a conservative pre-filter, not an auto-accept
+// oracle. Confidence score alone is proven insufficient: real conflicts like
+// campbelltown→Cape Town (0.71 confidence) and isernhagen→Vancouver (0.85)
+// are string-similarity false positives thousands of km from the actual
+// place. A conflict is only eligible when ALL of:
+//   1. avg_confidence >= 0.85 (existing "high" trust tier)
+//   2. exactly 1 candidate (no ambiguity)
+//   3. the top candidate's name matches at least one sample event's own
+//      `city` field (stringSimilarity >= threshold) — proves the pipeline's
+//      candidate agrees with what's already live on the event, not just
+//      with itself
+//   4. no venue-name contradiction — if a sample event's venue_name itself
+//      names a place that conflicts with the candidate (the "Arena Randers"
+//      → "Aarhus C" case), exclude it even if (1)-(3) all pass
+// Conflicts passing all four are pre-checked in the batch UI but remain
+// individually deselectable, and the confirm screen shows exactly which
+// signals passed — this reduces the safe bucket to fast visual confirmation,
+// not zero-touch automation.
+// ---------------------------------------------------------------------------
+
+const CITY_MATCH_THRESHOLD = 0.7
+const VENUE_CONTRADICTION_THRESHOLD = 0.35
+
+export function computeBatchEligibility(cluster, sampleEvents) {
+  const signals = {
+    highConfidence: false,
+    singleCandidate: false,
+    cityMatch: false,
+    noVenueContradiction: true,
+  }
+
+  const candidates = cluster.candidate_entities ?? []
+  signals.singleCandidate = candidates.length === 1
+
+  const topCandidate = candidates[0] ?? null
+
+  // Use the CANDIDATE's own confidence, not cluster.avg_confidence — those
+  // are different numbers. avg_confidence reflects the pipeline's confidence
+  // that it found *a* location signal at all; candidate.confidence reflects
+  // how confident the geo-matching step is in THIS specific place. Real data
+  // proved the difference matters: isernhagen→Vancouver and campbelltown→
+  // Cape Town both carry avg_confidence 0.9 (would incorrectly pass a
+  // cluster-level check) while their candidate.confidence is only 0.845 and
+  // 0.707 respectively — string-similarity false positives that a
+  // candidate-level threshold correctly excludes.
+  signals.highConfidence = topCandidate != null && topCandidate.confidence >= 0.85
+  const events = sampleEvents ?? []
+
+  if (topCandidate) {
+    const eventsWithCity = events.filter(e => e.city)
+    signals.cityMatch = eventsWithCity.some(
+      e => stringSimilarity(topCandidate.display_name, e.city) >= CITY_MATCH_THRESHOLD
+    )
+
+    // Venue-name contradiction: if a sample event's venue_name literally
+    // embeds the raw_value (proving the venue is genuinely tied to that raw
+    // location — e.g. "Arena Randers" embeds "randers"), the candidate should
+    // resemble that venue name too. If it doesn't, the candidate likely
+    // resolved to the wrong place even though it matches the event's `city`
+    // (which may itself already carry the same error, as in the Randers
+    // case where city was also mis-set to "Aarhus C"). Absence of a venue
+    // name embedding raw_value is not itself suspicious — we only flag when
+    // we have this specific positive signal of contradiction.
+    const rawCore = (cluster.raw_value ?? '').trim().toLowerCase()
+    if (rawCore) {
+      const venuesNamingRawValue = events.filter(
+        e => e.venue_name && e.venue_name.toLowerCase().includes(rawCore)
+      )
+      if (venuesNamingRawValue.length > 0) {
+        signals.noVenueContradiction = venuesNamingRawValue.some(
+          e => stringSimilarity(e.venue_name, topCandidate.display_name) >= VENUE_CONTRADICTION_THRESHOLD
+        )
+      }
+    }
+  }
+
+  const eligible = signals.highConfidence && signals.singleCandidate && signals.cityMatch && signals.noVenueContradiction
+  return { eligible, signals }
 }
 
 // ---------------------------------------------------------------------------
@@ -349,6 +449,19 @@ export const COPY = {
   // Grouping toggle + header
   groupToggle: 'Agrupar por proveedor y tipo',
   groupHeader: (provider, type, count) => `${provider} · ${type} · ${count} conflicto${count === 1 ? '' : 's'}`,
+
+  // Batch accept (A2)
+  batchModeToggle:     'Modo lote',
+  batchModeOff:        'Salir del modo lote',
+  batchRequiresReview: 'Requiere revisión individual',
+  batchSelected:       (n) => `${n} seleccionado${n === 1 ? '' : 's'}`,
+  batchConfirm:        (n) => `Confirmar lote (${n})`,
+  batchConfirming:     'Procesando lote…',
+  batchSignalCity:     'coincide con la ciudad del evento',
+  batchSignalNoVenueConflict: 'sin contradicción con el nombre del local',
+  batchResult:         (ok, failN) => failN === 0
+    ? `${ok} de ${ok} conflictos resueltos.`
+    : `${ok} de ${ok + failN} conflictos resueltos. ${failN} fallaron — ver detalle abajo.`,
 }
 
 // ---------------------------------------------------------------------------

@@ -20,6 +20,8 @@ import {
   conflictTrustTier,
   rawValuePatternKey,
   emptyStateGuidance,
+  computeBatchEligibility,
+  stringSimilarity,
   COPY,
 } from './conflict-meta.js'
 
@@ -256,23 +258,6 @@ function NonActionableNotice({ conflictType }) {
       {n.hint && <p className="text-xs text-gray-400 mt-1.5">{n.hint}</p>}
     </div>
   )
-}
-
-// ---------------------------------------------------------------------------
-// Levenshtein similarity — rough name-mismatch detection
-// ---------------------------------------------------------------------------
-
-function stringSimilarity(a, b) {
-  const s = a.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
-  const t = b.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
-  if (s === t) return 1
-  const m = s.length, n = t.length
-  if (m === 0 || n === 0) return 0
-  const dp = Array.from({ length: m + 1 }, (_, i) => Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)))
-  for (let i = 1; i <= m; i++)
-    for (let j = 1; j <= n; j++)
-      dp[i][j] = s[i-1] === t[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
-  return 1 - dp[m][n] / Math.max(m, n)
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,6 +1008,12 @@ export default function App({ session, onSignOut }) {
   const [error, setError]                           = useState(null)
   const [trustFilter, setTrustFilter]               = useState('all')
   const [groupByPattern, setGroupByPattern]         = useState(false)
+  const [batchMode, setBatchMode]                   = useState(false)
+  const [batchEligibility, setBatchEligibility]     = useState(new Map()) // conflict.id -> {eligible, signals}
+  const [batchSelectedIds, setBatchSelectedIds]     = useState(new Set())
+  const [batchOpStatus, setBatchOpStatus]           = useState(new Map()) // conflict.id -> 'pending'|'ok'|'error'
+  const [batchRunning, setBatchRunning]             = useState(false)
+  const [batchSummary, setBatchSummary]             = useState(null)
 
   // Derived counts for header
   const actionableCount    = conflicts.filter(c => isActionable(c.conflict_type)).length
@@ -1040,6 +1031,44 @@ export default function App({ session, onSignOut }) {
     low:          conflicts.filter(c => conflictTrustTier(c) === 'low').length,
     no_candidate: conflicts.filter(c => conflictTrustTier(c) === 'no_candidate').length,
   }
+
+  // Batch mode: compute eligibility for the currently-visible high-tier rows
+  // only (bounded — a handful of conflicts, not all of `conflicts`). Fetches
+  // each conflict's sample events since the plausibility guard needs the
+  // event's own `city`/`venue_name`, which isn't in the list row.
+  const toggleBatchMode = useCallback(async () => {
+    if (batchMode) {
+      setBatchMode(false)
+      setBatchSelectedIds(new Set())
+      setBatchSummary(null)
+      return
+    }
+    const highTierRows = conflicts.filter(c => conflictTrustTier(c) === 'high')
+    setBatchMode(true)
+    setBatchSummary(null)
+    const results = await Promise.all(highTierRows.map(async c => {
+      try {
+        const res = await apiFetch(`conflicts/${c.id}/events`)
+        const elig = computeBatchEligibility(c, res.events ?? [])
+        return [c.id, elig]
+      } catch {
+        return [c.id, { eligible: false, signals: {} }]
+      }
+    }))
+    const map = new Map(results)
+    setBatchEligibility(map)
+    // Pre-check every eligible row.
+    setBatchSelectedIds(new Set(results.filter(([, e]) => e.eligible).map(([id]) => id)))
+  }, [batchMode, conflicts])
+
+  const toggleBatchSelection = useCallback((id, checked) => {
+    setBatchSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id); else next.delete(id)
+      return next
+    })
+  }, [])
+
 
   useEffect(() => {
     Promise.all([
@@ -1113,6 +1142,51 @@ export default function App({ session, onSignOut }) {
     }
     setRefreshing(false)
   }, [selected])
+
+  // Bounded-concurrency loop over the existing single-conflict resolve-rule
+  // endpoint — reuses all its validation/locking/audit logic per row rather
+  // than a new batch RPC. Provider-scoped only for this first cut (no global
+  // option in batch mode).
+  const handleBatchAccept = useCallback(async () => {
+    const ids = [...batchSelectedIds]
+    if (ids.length === 0) return
+    setBatchRunning(true)
+    setBatchSummary(null)
+    const statusMap = new Map(ids.map(id => [id, 'pending']))
+    setBatchOpStatus(new Map(statusMap))
+
+    const CHUNK = 3
+    const failures = []
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK)
+      await Promise.all(chunk.map(async id => {
+        const cluster = conflicts.find(c => c.id === id)
+        const candidate = cluster?.candidate_entities?.[0]
+        if (!cluster || !candidate) {
+          statusMap.set(id, 'error')
+          failures.push({ id, message: 'missing conflict or candidate' })
+          setBatchOpStatus(new Map(statusMap))
+          return
+        }
+        try {
+          await apiFetch(`conflicts/${id}/resolve-rule`, 'POST', {
+            geo_entity_id:  candidate.id,
+            provider_scope: cluster.provider,
+          })
+          statusMap.set(id, 'ok')
+        } catch (err) {
+          statusMap.set(id, 'error')
+          failures.push({ id, raw_value: cluster.raw_value, message: err.message })
+        }
+        setBatchOpStatus(new Map(statusMap))
+      }))
+    }
+
+    const okCount = [...statusMap.values()].filter(s => s === 'ok').length
+    setBatchSummary({ ok: okCount, fail: failures.length, failures })
+    setBatchRunning(false)
+    refreshClusters()
+  }, [batchSelectedIds, conflicts, refreshClusters])
 
   const handleAction = useCallback((type) => {
     if (type === 'refresh') refreshClusters()
@@ -1251,7 +1325,8 @@ export default function App({ session, onSignOut }) {
           <button
             onClick={() => setGroupByPattern(v => !v)}
             className={[
-              'ml-auto text-xs px-2 py-0.5 rounded-full border',
+              trustFilter === 'high' ? '' : 'ml-auto',
+              'text-xs px-2 py-0.5 rounded-full border',
               groupByPattern
                 ? 'bg-gray-900 text-white border-gray-900'
                 : 'text-gray-500 border-gray-300 hover:border-gray-400',
@@ -1260,7 +1335,46 @@ export default function App({ session, onSignOut }) {
           >
             {COPY.groupToggle}
           </button>
+          {trustFilter === 'high' && (
+            <button
+              onClick={toggleBatchMode}
+              className={[
+                'ml-auto text-xs px-2 py-0.5 rounded-full border',
+                batchMode
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'text-blue-600 border-blue-300 hover:border-blue-400',
+              ].join(' ')}
+            >
+              {batchMode ? COPY.batchModeOff : COPY.batchModeToggle}
+            </button>
+          )}
         </div>
+
+        {/* Batch confirm bar */}
+        {batchMode && (
+          <div className="px-3 py-2 border-b border-gray-200 bg-blue-50">
+            <p className="text-xs text-blue-700 mb-1.5">
+              {COPY.batchSelected(batchSelectedIds.size)}
+            </p>
+            {batchSummary && (
+              <p className={`text-xs mb-1.5 ${batchSummary.fail > 0 ? 'text-orange-700' : 'text-green-700'}`}>
+                {COPY.batchResult(batchSummary.ok, batchSummary.fail)}
+                {batchSummary.failures.length > 0 && (
+                  <span className="block mt-1 text-gray-500">
+                    {batchSummary.failures.map(f => `"${f.raw_value ?? f.id}": ${f.message}`).join(' · ')}
+                  </span>
+                )}
+              </p>
+            )}
+            <button
+              onClick={handleBatchAccept}
+              disabled={batchSelectedIds.size === 0 || batchRunning}
+              className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+            >
+              {batchRunning ? COPY.batchConfirming : COPY.batchConfirm(batchSelectedIds.size)}
+            </button>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto">
           {visibleConflicts.length === 0 ? (
@@ -1279,6 +1393,10 @@ export default function App({ session, onSignOut }) {
                     cluster={c}
                     isSelected={selected?.id === c.id}
                     onClick={() => setSelected(c)}
+                    batchMode={batchMode}
+                    batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
+                    batchChecked={batchSelectedIds.has(c.id)}
+                    onToggleBatch={toggleBatchSelection}
                   />
                 ))}
               </div>
@@ -1289,6 +1407,10 @@ export default function App({ session, onSignOut }) {
               cluster={c}
               isSelected={selected?.id === c.id}
               onClick={() => setSelected(c)}
+              batchMode={batchMode}
+              batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
+              batchChecked={batchSelectedIds.has(c.id)}
+              onToggleBatch={toggleBatchSelection}
             />
           ))}
         </div>
