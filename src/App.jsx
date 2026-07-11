@@ -22,6 +22,9 @@ import {
   emptyStateGuidance,
   computeBatchEligibility,
   stringSimilarity,
+  bestCandidateConfidence,
+  hasNoTrustedCandidate,
+  conflictVerdict,
   COPY,
 } from './conflict-meta.js'
 
@@ -381,12 +384,23 @@ function ConflictResolutionPanel({
       })()}
 
       {/* State B/C: 1+ candidates */}
-      {candidates.length > 0 && (
+      {candidates.length > 0 && (() => {
+        const noTrusted = hasNoTrustedCandidate(cluster)
+        return (
         <div className="mb-4">
+          {noTrusted && (
+            <div className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2" data-testid="no-trusted-candidate-banner">
+              <p className="text-xs font-semibold text-red-700 mb-1">{COPY.noTrustedCandidate}</p>
+              <p className="text-xs text-red-600">{COPY.noTrustedCandidateDetail}</p>
+            </div>
+          )}
+
           <p className="text-xs text-gray-400 uppercase tracking-widest mb-2">
-            {candidates.length === 1 ? COPY.suggestedCandidate : COPY.multipleCandidates}
+            {noTrusted
+              ? 'Candidatos débiles (no recomendados)'
+              : candidates.length === 1 ? COPY.suggestedCandidate : COPY.multipleCandidates}
           </p>
-          <div className="space-y-2" data-testid="candidate-list">
+          <div className={`space-y-2 ${noTrusted ? 'opacity-60' : ''}`} data-testid="candidate-list">
             {candidates.map(c => (
               <CandidateCard
                 key={c.id}
@@ -398,18 +412,33 @@ function ConflictResolutionPanel({
           </div>
 
           {/* Search for a different entity */}
-          <details className="mt-3">
+          <details className="mt-3" open={noTrusted}>
             <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
               {COPY.searchOther}
             </summary>
             <div className="mt-2">
               <GeoEntityCombobox
                 apiFetch={apiFetchFn}
-                candidates={[]}
+                candidates={manualEntity ? [manualEntity] : []}
                 value={selectedEntityId}
                 onChange={setSelectedEntityId}
                 disabled={opStatus === 'loading'}
                 data-testid="geo-entity-combobox-alt"
+              />
+            </div>
+          </details>
+
+          {/* No result found here either — offer to create a new entity */}
+          <details className="mt-2" open={noTrusted}>
+            <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
+              {COPY.createNewEntity}
+            </summary>
+            <div className="mt-2">
+              <GeoEntityCreateForm
+                apiFetch={apiFetchFn}
+                initialValues={{ display_name: cluster.raw_value ?? '' }}
+                onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
+                onCancel={() => {}}
               />
             </div>
           </details>
@@ -419,7 +448,8 @@ function ConflictResolutionPanel({
             <p className="mt-1 text-xs text-gray-400">Usando entidad seleccionada manualmente.</p>
           )}
         </div>
-      )}
+        )
+      })()}
 
       {/* Low-confidence acknowledgment */}
       {isLowConf && !lowConfAcknowledged && (
@@ -716,15 +746,24 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
         </div>
       </div>
 
+      {/* Verdict — one synthesized line stating what the screen concluded */}
+      <div className="mb-4 rounded border border-blue-100 bg-blue-50 px-3 py-2">
+        <p className="text-sm text-blue-900 font-medium">{conflictVerdict(cluster)}</p>
+      </div>
+
       {/* Stats */}
       <div className="grid grid-cols-3 gap-3 mb-6">
-        <Stat label="avg confidence" value={
+        <Stat label="best candidate match" value={
+          bestCandidateConfidence(cluster) != null
+            ? (bestCandidateConfidence(cluster) * 100).toFixed(0) + '%'
+            : '—'
+        } />
+        <Stat label="candidates" value={String(cluster.candidate_count ?? 0)} />
+        <Stat label="pipeline extraction confidence" value={
           cluster.avg_confidence != null
             ? (cluster.avg_confidence * 100).toFixed(1) + '%'
             : '—'
         } />
-        <Stat label="candidates" value={String(cluster.candidate_count ?? 0)} />
-        <Stat label="last seen" value={cluster.last_seen ?? '—'} />
       </div>
 
       {/* Why — always shown */}

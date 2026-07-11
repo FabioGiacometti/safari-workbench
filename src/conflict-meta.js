@@ -168,16 +168,22 @@ export function conflictExplanation(cluster) {
       }
     }
 
-    case 'GEO_AMBIGUOUS':
+    case 'GEO_AMBIGUOUS': {
+      const best = bestCandidateConfidence(cluster)
+      const bestPct = best != null ? (best * 100).toFixed(0) + '%' : null
       return {
         reason:  'Multiple geo candidates, none dominant',
-        detail:  `Confidence ${conf ?? '—'} below threshold with ${cluster.candidate_count ?? 0} candidates. ` +
-                 'Select the correct entity to create a canonical rule.',
+        detail:  bestPct
+          ? `El mejor candidato solo alcanza ${bestPct} de coincidencia con ${cluster.candidate_count ?? 0} candidatos. ` +
+            'Seleccioná la entidad correcta o creá una si ninguna es correcta.'
+          : `${cluster.candidate_count ?? 0} candidatos, sin coincidencia dominante. Seleccioná la entidad correcta.`,
         signals: [
           `${cluster.candidate_count ?? 0} candidates`,
-          conf ? `confidence: ${conf}` : null,
+          bestPct ? `best candidate match: ${bestPct}` : null,
+          conf ? `pipeline extraction confidence: ${conf}` : null,
         ].filter(Boolean),
       }
+    }
 
     case 'LOW_CONFIDENCE_GEO':
       return {
@@ -307,6 +313,54 @@ export function conflictTrustTier(cluster) {
   return confidenceBand(cluster.avg_confidence).band
 }
 
+// avg_confidence (pipeline extraction confidence) and candidate.confidence
+// (per-candidate match score) are different numbers that are easy to conflate
+// in the UI — a cluster can show "90%" at the top while its best candidate is
+// a 40% string-similarity guess. This returns the top candidate's own score,
+// which is what should drive any "is this trustworthy" decision on-screen.
+export function bestCandidateConfidence(cluster) {
+  const candidates = cluster.candidate_entities ?? []
+  if (candidates.length === 0) return null
+  return candidates.reduce((max, c) => (c.confidence > max ? c.confidence : max), candidates[0].confidence)
+}
+
+// A candidate list can be non-empty yet still functionally be a "no good
+// answer" case — e.g. 3 candidates topping out at 40%. Below this floor, the
+// candidates are treated as fallback noise rather than real options: the UI
+// demotes them and promotes search/create, same as the true zero-candidate
+// empty state.
+const NO_TRUSTED_CANDIDATE_FLOOR = 0.5
+
+export function hasNoTrustedCandidate(cluster) {
+  const best = bestCandidateConfidence(cluster)
+  return best != null && best < NO_TRUSTED_CANDIDATE_FLOOR
+}
+
+// One synthesized, human verdict per conflict — what the screen concluded,
+// not just the raw signals. Shown as the headline; raw signals stay available
+// underneath for operators who want to check the reasoning.
+export function conflictVerdict(cluster) {
+  const count = cluster.candidate_count ?? 0
+  const best = bestCandidateConfidence(cluster)
+
+  if (count === 0) {
+    return 'Sin candidatos — probablemente falta la entidad en el registro. Buscá o creá una nueva.'
+  }
+  if (hasNoTrustedCandidate(cluster)) {
+    const bestPct = best != null ? (best * 100).toFixed(0) + '%' : '—'
+    return `${count} candidato${count === 1 ? '' : 's'}, ninguno supera ${bestPct} — probablemente ninguno es correcto. Buscá o creá la entidad correcta.`
+  }
+  if (count === 1 && best != null && best >= 0.85) {
+    return 'Un candidato con alta confianza — revisá y confirmá.'
+  }
+  if (count === 1) {
+    const bestPct = best != null ? (best * 100).toFixed(0) + '%' : '—'
+    return `Un candidato con confianza ${bestPct} — verificá antes de confirmar.`
+  }
+  const bestPct = best != null ? (best * 100).toFixed(0) + '%' : '—'
+  return `${count} candidatos, el mejor con ${bestPct} — elegí el correcto o buscá otro.`
+}
+
 // Grouping key for surfacing same-class conflicts together (e.g. the
 // edenentradas UNMATCHED Argentine-venue cluster). Deliberately coarse —
 // (provider, conflict_type) is the only signal reliably available client-side;
@@ -409,6 +463,8 @@ export const COPY = {
   emptyStateNoise:      'Es posible que este valor no sea un dato geográfico real. Si no encontrás una coincidencia, considerá Ignorar en lugar de crear una entidad nueva.',
   suggestedCandidate:   'Candidato sugerido',
   multipleCandidates:   'Candidatos disponibles',
+  noTrustedCandidate:   'Ningún candidato es confiable',
+  noTrustedCandidateDetail: 'Los candidatos abajo son sugerencias débiles del sistema (coincidencia de texto), no confirmaciones. Es probable que la entidad correcta todavía no exista en el registro — buscá o creala antes de elegir una de estas.',
   searchOther:          'Buscar otra entidad',
   createNewEntity:      'No lo encuentro — crear nueva entidad',
   noneOfThese:          'Ninguna de estas opciones',
