@@ -212,7 +212,7 @@ export default function GeoEntityCreateForm({ apiFetch, initialValues = {}, onCr
                   <span className="text-xs text-gray-400 uppercase ml-auto font-mono">{r.country_code}</span>
                 )}
               </div>
-              <p className="text-xs text-gray-500 truncate">{r.display_name}</p>
+              <p className="text-xs text-gray-500 break-words">{r.display_name}</p>
             </button>
           ))}
         </div>
