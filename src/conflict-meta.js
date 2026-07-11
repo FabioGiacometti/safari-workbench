@@ -54,6 +54,41 @@ export function unmatchedSubtype(cluster) {
 }
 
 // ---------------------------------------------------------------------------
+// Empty-state guidance — distinguishes "probably a real place we don't have
+// yet" from "probably provider noise" when a conflict has zero candidates.
+// Conservative and advisory only: never gates or hides either action
+// (search/create vs. dismiss). Actual noise filtering already happens
+// upstream in the pipeline (see PROVIDER_NOISE's NOISE_PATTERNS) — a row
+// reaching the operator as UNMATCHED has already survived that filter, so
+// this is a soft hint, not a re-implementation of that filter.
+// ---------------------------------------------------------------------------
+
+const NOISE_LIKE_VALUES = new Set([
+  'n/a', 'na', 'tbd', 'tba', 'unknown', 'none', 'null', '-', '--', 'online',
+])
+
+export function emptyStateGuidance(cluster) {
+  if ((cluster.candidate_count ?? 0) !== 0) return 'unclear'
+
+  const raw = (cluster.raw_value ?? '').trim()
+  if (!raw) return 'unclear'
+
+  const lower = raw.toLowerCase()
+  if (NOISE_LIKE_VALUES.has(lower) || raw.length <= 2 || /^\d+$/.test(raw)) {
+    return 'likely_noise'
+  }
+
+  if (unmatchedSubtype(cluster) === 'UNMATCHED_VENUE') return 'likely_new_place'
+  if (/^[a-zà-ÿ0-9' ]+$/i.test(raw) && raw.includes(' ') && raw[0] === raw[0].toLowerCase()) {
+    // Multi-word, lowercase-as-sent (typical of a real place name a provider
+    // sent verbatim) with no obviously-noise markers.
+    return 'likely_new_place'
+  }
+
+  return 'unclear'
+}
+
+// ---------------------------------------------------------------------------
 // Editorial priority score — deterministic, client-side only
 //
 // Formula: affected_count × recencyWeight × severityWeight × statusBoost
@@ -270,6 +305,8 @@ export const COPY = {
   systemInterpretation: 'Interpretación del sistema',
   noCandidates:         'Sin coincidencias sugeridas',
   noCandidatesDetail:   'El sistema no encontró una ciudad o región suficientemente confiable para este valor. Busque manualmente la entidad correcta.',
+  emptyStateNewPlace:   'Es posible que este local o ciudad todavía no exista en el registro. Buscá para confirmar; si no aparece, podés crearlo.',
+  emptyStateNoise:      'Es posible que este valor no sea un dato geográfico real. Si no encontrás una coincidencia, considerá Ignorar en lugar de crear una entidad nueva.',
   suggestedCandidate:   'Candidato sugerido',
   multipleCandidates:   'Candidatos disponibles',
   searchOther:          'Buscar otra entidad',

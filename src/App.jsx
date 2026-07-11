@@ -19,6 +19,7 @@ import {
   confidenceBand,
   conflictTrustTier,
   rawValuePatternKey,
+  emptyStateGuidance,
   COPY,
 } from './conflict-meta.js'
 
@@ -350,35 +351,49 @@ function ConflictResolutionPanel({
     <div className="mb-6" data-testid="conflict-resolution-panel">
 
       {/* State A: no candidates — search directly */}
-      {candidates.length === 0 && (
-        <div className="mb-4">
-          <p className="text-xs text-gray-500 mb-1 font-semibold">{COPY.noCandidates}</p>
-          <p className="text-xs text-gray-400 mb-2">{COPY.noCandidatesDetail}</p>
-          <GeoEntityCombobox
-            apiFetch={apiFetchFn}
-            candidates={manualEntity ? [manualEntity] : []}
-            value={selectedEntityId}
-            onChange={setSelectedEntityId}
-            disabled={opStatus === 'loading'}
-            data-testid="geo-entity-combobox"
-          />
+      {candidates.length === 0 && (() => {
+        const guidance = emptyStateGuidance(cluster)
+        const guidanceText = guidance === 'likely_new_place' ? COPY.emptyStateNewPlace
+                           : guidance === 'likely_noise'      ? COPY.emptyStateNoise
+                           : COPY.noCandidatesDetail
+        return (
+          <div className="mb-4">
+            <p className="text-xs text-gray-500 mb-1 font-semibold">{COPY.noCandidates}</p>
+            <p className="text-xs text-gray-400 mb-2">{guidanceText}</p>
+            <GeoEntityCombobox
+              apiFetch={apiFetchFn}
+              candidates={manualEntity ? [manualEntity] : []}
+              value={selectedEntityId}
+              onChange={setSelectedEntityId}
+              disabled={opStatus === 'loading'}
+              data-testid="geo-entity-combobox"
+            />
 
-          {/* No result for this search — offer to create a new entity */}
-          <details className="mt-2">
-            <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
-              {COPY.createNewEntity}
-            </summary>
-            <div className="mt-2">
-              <GeoEntityCreateForm
-                apiFetch={apiFetchFn}
-                initialValues={{ display_name: cluster.raw_value ?? '' }}
-                onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
-                onCancel={() => {}}
-              />
-            </div>
-          </details>
-        </div>
-      )}
+            {/* No result for this search — offer to create a new entity.
+                Advisory only: both this and the Ignorar action below always
+                remain available regardless of the guidance heuristic. */}
+            <details className="mt-2" open={guidance === 'likely_new_place'}>
+              <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
+                {COPY.createNewEntity}
+              </summary>
+              <div className="mt-2">
+                <GeoEntityCreateForm
+                  apiFetch={apiFetchFn}
+                  initialValues={{ display_name: cluster.raw_value ?? '' }}
+                  onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
+                  onCancel={() => {}}
+                />
+              </div>
+            </details>
+
+            {guidance === 'likely_noise' && (
+              <p className="text-xs text-gray-400 mt-2 italic">
+                Si no es un dato geográfico real, usá "{COPY.dismiss}" más abajo en lugar de crear una entidad.
+              </p>
+            )}
+          </div>
+        )
+      })()}
 
       {/* State B/C: 1+ candidates */}
       {candidates.length > 0 && (
