@@ -163,6 +163,76 @@ async function _geoEntitySearch(res, q) {
   res.status(200).json({ ok: true, entities: ranked, query: q })
 }
 
+// Maps a create_geo_entity RPC error to an HTTP status + sanitized client
+// payload. Error messages use the same 'code:field:detail' format as
+// create_manual_venue/edit_venue.
+function mapCreateGeoEntityError(err) {
+  const msg   = err?.message ?? ''
+  const parts = msg.split(':')
+  const code  = (parts[0] ?? '').trim()
+  const field = (parts[1] ?? '').trim() || undefined
+
+  switch (code) {
+    case 'required':              return { status: 422, body: { ok: false, error: 'required', field } }
+    case 'invalid_type':          return { status: 400, body: { ok: false, error: 'invalid_type', field } }
+    case 'invalid_value':         return { status: 400, body: { ok: false, error: 'invalid_value', field } }
+    case 'invalid_coordinates':   return { status: 400, body: { ok: false, error: 'invalid_coordinates' } }
+    case 'invalid actor':         return { status: 400, body: { ok: false, error: 'invalid_actor' } }
+    case 'unknown field':         return { status: 400, body: { ok: false, error: 'unknown_field', field } }
+    case 'empty fields':          return { status: 400, body: { ok: false, error: 'missing_fields' } }
+    case 'duplicate_geo_entity':  return { status: 409, body: { ok: false, error: 'duplicate_geo_entity' } }
+    default:                      return null
+  }
+}
+
+// POST /api/admin/geo-entities
+// Body: { fields: { display_name, level, country_code?, region?, lat?, lng? }, override_reason? }
+export async function createGeoEntity(req, res, user) {
+  const body = req.body ?? {}
+
+  // Never accept created_by/actor from the browser — actor comes exclusively
+  // from the authenticated session, same convention as venues.create().
+  const fields = body.fields
+  const override_reason = typeof body.override_reason === 'string'
+    ? body.override_reason.trim() || null
+    : null
+
+  if (fields == null || typeof fields !== 'object' || Array.isArray(fields)) {
+    return badRequest(res, 'missing_fields')
+  }
+  if (Object.keys(fields).length === 0) return badRequest(res, 'missing_fields')
+
+  const actor = user.email
+  const db = getAdminClient()
+
+  const { data, error } = await db.rpc('create_geo_entity', {
+    p_fields:          fields,
+    p_actor:           actor,
+    p_override_reason: override_reason,
+  })
+
+  if (error) {
+    const mapped = mapCreateGeoEntityError(error)
+    if (mapped) return res.status(mapped.status).json(mapped.body)
+    return serverError(res, 'create_geo_entity rpc failed', error)
+  }
+
+  if (!data || data.ok !== true) {
+    return serverError(res, 'create_geo_entity returned non-ok', data)
+  }
+
+  // Re-fetch the full row so the client can immediately select it.
+  const { data: entity, error: fetchErr } = await db
+    .from('geo_entities')
+    .select('id, display_name, level, country_code, region, lat, lng')
+    .eq('id', data.geo_entity_id)
+    .single()
+
+  if (fetchErr) return serverError(res, 'geo entity fetch after create failed', fetchErr)
+
+  return res.status(201).json({ ok: true, geo_entity_id: data.geo_entity_id, entity })
+}
+
 // POST /api/admin/conflicts/:id/in-review
 export async function inReview(req, res, user, conflictId) {
   return _transition(res, conflictId, 'in_review', user.email)

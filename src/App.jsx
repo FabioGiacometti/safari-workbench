@@ -5,6 +5,7 @@ import VenueCatalog from './VenueCatalog.jsx'
 import VenueDiscrepancies from './VenueDiscrepancies.jsx'
 import EventCreateForm from './EventCreateForm.jsx'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
+import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
 import {
   isActionable,
@@ -328,7 +329,14 @@ function ConflictResolutionPanel({
   scopeGlobal, setScopeGlobal, lowConfAcknowledged, setLowConfAcknowledged,
   opStatus, onCreateRule, apiFetchFn,
 }) {
-  const selectedCandidate = candidates.find(c => c.id === selectedEntityId) ?? null
+  // A manually created entity (via GeoEntityCreateForm) isn't in `candidates`
+  // or GeoEntityCombobox's search results, so lookups by id would otherwise
+  // silently fail — track it here so selectedCandidate/GeoEntityCombobox both
+  // resolve it correctly once selected.
+  const [manualEntity, setManualEntity] = useState(null)
+  const lookupPool = manualEntity ? [...candidates, manualEntity] : candidates
+
+  const selectedCandidate = lookupPool.find(c => c.id === selectedEntityId) ?? null
   const isLowConf = selectedCandidate != null && selectedCandidate.confidence < 0.65
   const showNameMismatch = selectedCandidate != null && cluster.raw_value &&
     stringSimilarity(cluster.raw_value, selectedCandidate.display_name) < 0.4
@@ -348,12 +356,27 @@ function ConflictResolutionPanel({
           <p className="text-xs text-gray-400 mb-2">{COPY.noCandidatesDetail}</p>
           <GeoEntityCombobox
             apiFetch={apiFetchFn}
-            candidates={[]}
+            candidates={manualEntity ? [manualEntity] : []}
             value={selectedEntityId}
             onChange={setSelectedEntityId}
             disabled={opStatus === 'loading'}
             data-testid="geo-entity-combobox"
           />
+
+          {/* No result for this search — offer to create a new entity */}
+          <details className="mt-2">
+            <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
+              {COPY.createNewEntity}
+            </summary>
+            <div className="mt-2">
+              <GeoEntityCreateForm
+                apiFetch={apiFetchFn}
+                initialValues={{ display_name: cluster.raw_value ?? '' }}
+                onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
+                onCancel={() => {}}
+              />
+            </div>
+          </details>
         </div>
       )}
 
@@ -500,6 +523,7 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
   const [opMsg, setOpMsg]                         = useState('')
   const [lowConfAcknowledged, setLowConfAcknowledged] = useState(false)
   const [lastRuleId, setLastRuleId]               = useState(null)
+  const [discoveryApproved, setDiscoveryApproved] = useState(false)
 
   useEffect(() => {
     setSelectedEntityId(null)
@@ -508,6 +532,7 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
     setOpMsg('')
     setLowConfAcknowledged(false)
     setLastRuleId(null)
+    setDiscoveryApproved(false)
   }, [cluster.id])
 
   const candidates    = cluster.candidate_entities ?? []
@@ -589,7 +614,8 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
     try {
       await apiFetch(`conflicts/${cluster.id}/resolve-discovery`, 'POST', { action: 'approve' })
       setOpStatus('done')
-      setOpMsg('candidate approved — create the geo entity in the registry to complete resolution')
+      setOpMsg('candidate approved — create the geo entity below to complete resolution')
+      setDiscoveryApproved(true)
     } catch (err) {
       setOpStatus('error')
       setOpMsg(err.code === 'no_discovery_candidate' ? 'no pending discovery candidate found'
@@ -818,6 +844,27 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
               Reject
             </button>
           </div>
+
+          {/* Candidate approved — close the loop by creating the geo_entities row
+              directly (previously a dead end: approval only flipped a
+              geo_entity_candidates status with no follow-up path). */}
+          {discoveryApproved && (
+            <div className="mt-3">
+              <GeoEntityCreateForm
+                apiFetch={apiFetchFn}
+                initialValues={{
+                  display_name: cluster.discovery_hints?.city_name ?? cluster.raw_value ?? '',
+                  country_code: cluster.discovery_hints?.country_code ?? '',
+                  region:       cluster.discovery_hints?.state_name ?? '',
+                }}
+                onCreated={() => {
+                  setOpMsg('geo entity created — conflict fully resolved')
+                  setTimeout(() => onAction('refresh'), 1000)
+                }}
+                onCancel={() => setDiscoveryApproved(false)}
+              />
+            </div>
+          )}
         </div>
       )}
 

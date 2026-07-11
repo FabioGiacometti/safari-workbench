@@ -273,6 +273,7 @@ export const COPY = {
   suggestedCandidate:   'Candidato sugerido',
   multipleCandidates:   'Candidatos disponibles',
   searchOther:          'Buscar otra entidad',
+  createNewEntity:      'No lo encuentro — crear nueva entidad',
   noneOfThese:          'Ninguna de estas opciones',
   scopeProvider:        (provider) => `Recordar para futuros eventos de ${provider}`,
   scopeProviderDetail:  (provider, raw) => `Cuando ${provider} vuelva a enviar "${raw}", el sistema usará esta entidad automáticamente.`,

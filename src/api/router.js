@@ -37,6 +37,7 @@ import * as rules from './handlers/rules.js'
  *   GET    ['conflicts', id, 'events']                → conflicts.events
  *   GET    ['conflicts', id, 'rules']                 → conflicts.rules
  *   GET    ['geo-entities']                           → conflicts.geoEntities
+ *   POST   ['geo-entities']                           → conflicts.createGeoEntity
  *   POST   ['conflicts', id, 'in-review']             → conflicts.inReview
  *   POST   ['conflicts', id, 'dismiss']               → conflicts.dismiss
  *   POST   ['conflicts', id, 'provider-bug']          → conflicts.providerBug
@@ -104,11 +105,12 @@ export async function route(req, res, user, pathSegments) {
     return genres.list(req, res, user)
   }
 
-  // /api/admin/geo-entities          — full list or ?q= search on same path
+  // /api/admin/geo-entities          — GET: full list or ?q= search; POST: create new entity
   // /api/admin/geo-entities/search   — explicit search sub-path
   if (seg0 === 'geo-entities' && !seg1) {
-    if (method !== 'GET') return badRequest(res, 'method_not_allowed')
-    return conflicts.geoEntities(req, res, user)
+    if (method === 'GET')  return conflicts.geoEntities(req, res, user)
+    if (method === 'POST') return conflicts.createGeoEntity(req, res, user)
+    return badRequest(res, 'method_not_allowed')
   }
   if (seg0 === 'geo-entities' && seg1 === 'search' && !seg2) {
     if (method !== 'GET') return badRequest(res, 'method_not_allowed')
