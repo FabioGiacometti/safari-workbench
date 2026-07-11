@@ -38,6 +38,7 @@ import * as rules from './handlers/rules.js'
  *   GET    ['conflicts', id, 'rules']                 → conflicts.rules
  *   GET    ['geo-entities']                           → conflicts.geoEntities
  *   POST   ['geo-entities']                           → conflicts.createGeoEntity
+ *   GET    ['geo-lookup']                             → conflicts.geoLookup (Nominatim proxy)
  *   POST   ['conflicts', id, 'in-review']             → conflicts.inReview
  *   POST   ['conflicts', id, 'dismiss']               → conflicts.dismiss
  *   POST   ['conflicts', id, 'provider-bug']          → conflicts.providerBug
@@ -115,6 +116,12 @@ export async function route(req, res, user, pathSegments) {
   if (seg0 === 'geo-entities' && seg1 === 'search' && !seg2) {
     if (method !== 'GET') return badRequest(res, 'method_not_allowed')
     return conflicts.geoEntitySearch(req, res, user)
+  }
+
+  // /api/admin/geo-lookup?q=  — external place lookup (Nominatim proxy)
+  if (seg0 === 'geo-lookup' && !seg1) {
+    if (method !== 'GET') return badRequest(res, 'method_not_allowed')
+    return conflicts.geoLookup(req, res, user)
   }
 
   // /api/admin/conflicts  (list)

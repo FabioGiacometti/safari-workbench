@@ -116,6 +116,8 @@ GET  /api/admin/conflicts                         → active conflict list
 GET  /api/admin/conflicts/:id/events              → sample events
 GET  /api/admin/conflicts/:id/rules               → canonical rule history
 GET  /api/admin/geo-entities                      → geo entity picker
+POST /api/admin/geo-entities                      → create geo entity (create_geo_entity RPC)
+GET  /api/admin/geo-lookup?q=                     → external place lookup (server-side Nominatim proxy; feeds GeoEntityCreateForm)
 POST /api/admin/conflicts/:id/in-review           → mark in review
 POST /api/admin/conflicts/:id/dismiss             → dismiss conflict
 POST /api/admin/conflicts/:id/provider-bug        → mark provider bug

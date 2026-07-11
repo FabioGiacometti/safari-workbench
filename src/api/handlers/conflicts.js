@@ -95,6 +95,72 @@ export async function geoEntitySearch(req, res, _user) {
   return _geoEntitySearch(res, q)
 }
 
+// GET /api/admin/geo-lookup?q=
+// Proxies OpenStreetMap Nominatim so operators pick a validated real-world
+// place instead of typing geo data by hand (name/country/region/lat/lng are
+// then pre-filled into the create-entity form). Server-side so the required
+// identifying User-Agent lives in one place. Only called on explicit operator
+// action (button/Enter) — Nominatim's usage policy forbids autocomplete-style
+// per-keystroke queries.
+const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search'
+const NOMINATIM_UA  = 'SafariWorkbench/1.0 (internal editorial ops)'
+
+// Nominatim addresstype → geo_entities.level. Anything unmapped (roads,
+// buildings, POIs, waterways…) is dropped from the results.
+const LEVEL_BY_ADDRESSTYPE = {
+  city: 'city', town: 'city', village: 'city', hamlet: 'city',
+  municipality: 'city', suburb: 'city', neighbourhood: 'city',
+  state: 'state', province: 'state', region: 'state', county: 'state',
+  country: 'country',
+}
+
+export async function geoLookup(req, res, _user) {
+  const q = (req.query?.q ?? '').trim()
+  if (q.length < 2) return badRequest(res, 'query_too_short')
+
+  const params = new URLSearchParams({
+    q,
+    format: 'jsonv2',
+    addressdetails: '1',
+    limit: '8',
+    'accept-language': 'es',
+  })
+
+  let rows
+  try {
+    const upstream = await fetch(`${NOMINATIM_URL}?${params}`, {
+      headers: { 'User-Agent': NOMINATIM_UA },
+    })
+    if (!upstream.ok) {
+      return res.status(502).json({ ok: false, error: 'geo_lookup_upstream', upstream_status: upstream.status })
+    }
+    rows = await upstream.json()
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: 'geo_lookup_unreachable' })
+  }
+
+  const results = (Array.isArray(rows) ? rows : [])
+    .map(r => {
+      const level = LEVEL_BY_ADDRESSTYPE[r.addresstype]
+      if (!level || !r.name) return null
+      const a = r.address ?? {}
+      const lat = parseFloat(r.lat)
+      const lng = parseFloat(r.lon)
+      return {
+        name:         r.name,
+        display_name: r.display_name,
+        level,
+        country_code: a.country_code ?? null,
+        region:       a.state ?? a.province ?? a.region ?? null,
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+      }
+    })
+    .filter(Boolean)
+
+  res.status(200).json({ ok: true, results })
+}
+
 // Strips common Spanish/Latin accents — same map used by create_manual_venue
 // (unaccent extension is not installed; see 20260630_create_manual_venue_fix_slug.sql).
 function stripAccents(s) {
