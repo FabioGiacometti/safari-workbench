@@ -64,11 +64,7 @@ export async function create(req, res, user) {
     p_override_reason: override_reason,
   })
 
-  if (error) {
-    const mapped = mapCreateCandidateError(res, error)
-    if (mapped) return mapped
-    return serverError(res, 'create_manual_merge_candidate failed', error)
-  }
+  if (error) return mapCreateCandidateError(res, error)
 
   if (!data || data.ok !== true) {
     return serverError(res, 'create_manual_merge_candidate returned non-ok', data)
@@ -172,7 +168,8 @@ function mapReviewError(res, err) {
 }
 
 // Errors from create_manual_merge_candidate use the 'code:field:detail' or
-// 'code::detail' convention (split on ':'); returns a sent response or null.
+// 'code::detail' convention (split on ':'). Always sends a response — the
+// default is a sanitized 500 — so callers `return` it directly (no fallthrough).
 function mapCreateCandidateError(res, err) {
   const msg   = err?.message ?? ''
   const parts = msg.split(':')
@@ -186,7 +183,7 @@ function mapCreateCandidateError(res, err) {
     case 'not_found':           return notFound(res, 'venue_not_found')
     case 'invalid_status':      return conflict(res, 'venue_already_merged')
     case 'duplicate_candidate': return conflict(res, 'duplicate_candidate')
-    default:                    return null
+    default:                    return serverError(res, 'create_manual_merge_candidate failed', err)
   }
 }
 
