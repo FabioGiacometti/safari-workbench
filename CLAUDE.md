@@ -62,7 +62,8 @@ Single-page React app (Vite + Supabase) for an internal editorial ops team. No r
 | `src/api/router.js` | Server: dispatches by path segments + HTTP method |
 | `src/api/handlers/events.js` | Server: create, update, publish, cancel, audit handlers |
 | `src/api/handlers/venues.js` | Server: venue list, detail, update (PATCH via `edit_venue` RPC), search handlers |
-| `src/api/handlers/candidates.js` | Server: venue-candidates list, approve, reject, restore-pending, merge, rollback |
+| `src/api/handlers/candidates.js` | Server: venue-candidates list, create (manual merge proposal), approve, reject, restore-pending, merge, rollback |
+| `src/VenueMergeProposeForm.jsx` | Operator UI to propose a manual venue merge (pick partner, choose keep/drop) → POST /venue-candidates |
 | `src/api/handlers/conflicts.js` | Server: conflict queue reads + 6 resolution actions |
 | `api/admin.js` | Vercel function entry point (1 of 2 functions) |
 | `api/health.js` | GET /api/health → {ok:true} (2 of 2 functions) |

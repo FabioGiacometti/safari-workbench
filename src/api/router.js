@@ -22,12 +22,14 @@ import * as rules from './handlers/rules.js'
  *   GET    ['venues']                                 → venues.list
  *   POST   ['venues']                                 → venues.create
  *   GET    ['venues', 'search']                       → venues.search
+ *   GET    ['venues', 'duplicates']                    → venues.duplicates (dup-group scan)
  *   GET    ['venues', venueId, 'discrepancies']       → discrepancies.listForVenue
  *   GET    ['venues', id]  (id is UUID)               → venues.detail
  *   PATCH  ['venues', id]  (id is UUID)               → venues.update
  *   GET    ['discrepancies']                          → discrepancies.list
  *   POST   ['discrepancies', id, 'resolve']           → discrepancies.resolve
  *   GET    ['venue-candidates']                       → candidates.list
+ *   POST   ['venue-candidates']                       → candidates.create (manual merge proposal)
  *   POST   ['venue-candidates', id, 'approve']        → candidates.approve
  *   POST   ['venue-candidates', id, 'reject']         → candidates.reject
  *   POST   ['venue-candidates', id, 'restore-pending']→ candidates.restorePending
@@ -62,10 +64,11 @@ export async function route(req, res, user, pathSegments) {
   // UUID pattern — used to distinguish /venues/:id from /venues/search
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-  // /api/admin/venue-candidates
+  // /api/admin/venue-candidates          — GET: list; POST: propose manual merge
   if (seg0 === 'venue-candidates' && !seg1) {
-    if (method !== 'GET') return badRequest(res, 'method_not_allowed')
-    return candidates.list(req, res, user)
+    if (method === 'GET')  return candidates.list(req, res, user)
+    if (method === 'POST') return candidates.create(req, res, user)
+    return badRequest(res, 'method_not_allowed')
   }
 
   // /api/admin/venue-candidates/:id/approve|reject|restore-pending|merge|rollback
@@ -173,6 +176,12 @@ export async function route(req, res, user, pathSegments) {
   if (seg0 === 'venues' && seg1 === 'search' && !seg2) {
     if (method !== 'GET') return badRequest(res, 'method_not_allowed')
     return venues.search(req, res, user)
+  }
+
+  // /api/admin/venues/duplicates
+  if (seg0 === 'venues' && seg1 === 'duplicates' && !seg2) {
+    if (method !== 'GET') return badRequest(res, 'method_not_allowed')
+    return venues.duplicates(req, res, user)
   }
 
   // /api/admin/venues/:venueId/discrepancies
