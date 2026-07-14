@@ -187,6 +187,15 @@ function mapCreateCandidateError(res, err) {
   }
 }
 
+// merge_venue_pair / rollback_venue_merge (the inner RPCs called by
+// workbench_merge_venue_candidate / workbench_rollback_venue_merge) do NOT
+// use the '::code::detail' convention — their guards (G1-G6) are plain
+// `RAISE EXCEPTION 'text: %', value` messages with an interpolated value, so
+// neither an exact-string switch nor a '::' split can match them (the
+// interpolated id/status changes every call). These must be matched by
+// prefix instead. Order matters: check the more specific '::'-coded errors
+// from the wrapper RPCs first, then fall through to prefix checks for the
+// inner RPCs' guard messages.
 function mapMergeError(res, err) {
   const msg  = err?.message ?? ''
   const code = msg.split('::')[0]?.trim()
@@ -194,10 +203,19 @@ function mapMergeError(res, err) {
     case 'invalid_actor':   return badRequest(res, 'invalid_actor')
     case 'not_found':       return notFound(res, 'candidate_not_found')
     case 'invalid_status':  return conflict(res, 'invalid_status')
-    // Guards from the inner RPCs surface as P0001 with specific messages:
-    case 'candidate not found':                return notFound(res, 'candidate_not_found')
-    case 'candidate must be in status approved': return conflict(res, 'invalid_status')
-    case 'can only rollback merged candidates':  return conflict(res, 'invalid_status')
-    default:                return serverError(res, 'merge/rollback rpc failed', err)
+    default: break
   }
+
+  // Guards from merge_venue_pair / rollback_venue_merge (plain-text, no ::
+  // separator, interpolated values — must be matched by prefix).
+  if (msg.startsWith('candidate not found'))                    return notFound(res, 'candidate_not_found')
+  if (msg.startsWith('candidate must be in status approved'))   return conflict(res, 'invalid_status')
+  if (msg.startsWith('can only rollback merged candidates'))    return conflict(res, 'invalid_status')
+  if (msg.startsWith('venue_id_keep and venue_id_drop are the same venue')) return conflict(res, 'same_venue')
+  if (/^venue_id_keep .* is already merged into/.test(msg))     return conflict(res, 'keep_venue_already_merged')
+  if (/^venue_id_drop .* is already merged into/.test(msg))     return conflict(res, 'drop_venue_already_merged')
+  if (msg.startsWith('venue_id_keep not found'))                return notFound(res, 'keep_venue_not_found')
+  if (msg.startsWith('venue_id_drop not found'))                return notFound(res, 'drop_venue_not_found')
+
+  return serverError(res, 'merge/rollback rpc failed', err)
 }

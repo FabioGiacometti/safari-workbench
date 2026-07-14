@@ -12,6 +12,21 @@ const STATUS_BADGE = {
   rolled_back: 'bg-orange-100 text-orange-700',
 }
 
+// Sanitized error codes from merge/rollback → operator-readable text.
+// Falls back to the raw code for anything not mapped here.
+const MERGE_ERROR_LABEL = {
+  keep_venue_already_merged: 'El venue KEEP ya fue mergeado en otro venue — este candidato ya no es válido.',
+  drop_venue_already_merged: 'El venue DROP ya fue mergeado en otro venue — este candidato ya no es válido.',
+  keep_venue_not_found:      'El venue KEEP ya no existe.',
+  drop_venue_not_found:      'El venue DROP ya no existe.',
+  same_venue:                'KEEP y DROP son el mismo venue.',
+  candidate_not_found:       'El candidato ya no existe.',
+  invalid_status:            'El candidato cambió de estado — recargá la lista.',
+}
+function mergeErrorText(code) {
+  return MERGE_ERROR_LABEL[code] ?? code
+}
+
 // ---------------------------------------------------------------------------
 // API helpers
 // ---------------------------------------------------------------------------
@@ -184,8 +199,8 @@ function CandidateRow({
 
           {/* Result banner */}
           {myResult && (
-            <div className={`mb-3 text-xs px-3 py-2 rounded font-mono ${myResult.error ? 'bg-red-50 text-red-700' : 'bg-gray-900 text-green-400'}`}>
-              {JSON.stringify(myResult, null, 2)}
+            <div className={`mb-3 text-xs px-3 py-2 rounded ${myResult.error ? 'bg-red-50 text-red-700' : 'bg-gray-900 text-green-400 font-mono'}`}>
+              {myResult.error ? mergeErrorText(myResult.error) : JSON.stringify(myResult, null, 2)}
             </div>
           )}
 
@@ -278,11 +293,20 @@ function CandidateRow({
           )}
 
           {row.status === 'rolled_back' && (
-            <div className="text-xs text-orange-700">↩ Revertido</div>
+            <div className="flex gap-2 items-center">
+              <span className="text-xs text-orange-700">↩ Revertido</span>
+              <button
+                onClick={() => onApprove(row.id, 'restore_pending')}
+                disabled={isWorking}
+                className="ml-auto px-2 py-1 text-xs text-gray-500 border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+              >
+                Restaurar
+              </button>
+            </div>
           )}
 
           {isWorking && opStatus === 'error' && myResult && (
-            <div className="text-xs text-red-600 mt-1">Error: {myResult.error}</div>
+            <div className="text-xs text-red-600 mt-1">Error: {mergeErrorText(myResult.error)}</div>
           )}
         </div>
       )}
@@ -351,6 +375,7 @@ function RejectButton({ id, onReject, disabled }) {
 
 export default function VenueCandidates() {
   const [filter, setFilter]       = useState('pending')
+  const [search, setSearch]       = useState('')
   const [rows, setRows]           = useState([])
   const [total, setTotal]         = useState(0)
   const [page, setPage]           = useState(1)
@@ -371,6 +396,14 @@ export default function VenueCandidates() {
   const [batchLoading, setBatchLoading]         = useState(false)
   const [batchSummary, setBatchSummary]         = useState(null)
 
+  // When a search is active, we fetch every page of the current status so the
+  // filter spans the whole set (not just the visible page) — cleanup of a
+  // venue cluster spread across pages needs this. Kept in a separate state so
+  // normal pagination is untouched when the search box is empty.
+  const [allRows, setAllRows]       = useState([])
+  const [allLoading, setAllLoading] = useState(false)
+  const searchActive = search.trim().length > 0
+
   const load = useCallback(async (f, p) => {
     setLoading(true)
     setError(null)
@@ -386,6 +419,33 @@ export default function VenueCandidates() {
   }, [])
 
   useEffect(() => { load(filter, page) }, [load, filter, page])
+
+  // Fetch all pages once a search is active (and we're not in batch mode,
+  // which already loads everything). Re-runs when the status filter changes.
+  useEffect(() => {
+    if (!searchActive || batchMode) { setAllRows([]); return }
+    let cancelled = false
+    setAllLoading(true)
+    fetchAllCandidates(filter)
+      .then(all => { if (!cancelled) setAllRows(all) })
+      .catch(() => { if (!cancelled) setAllRows([]) })
+      .finally(() => { if (!cancelled) setAllLoading(false) })
+    return () => { cancelled = true }
+  }, [searchActive, filter, batchMode])
+
+  // Client-side text filter over the loaded rows (matches keep OR drop name).
+  // Applied on top of the server status filter — useful for isolating one
+  // venue's cluster (e.g. all "CC Bula" merges) when cleaning up bad merges.
+  // When searching, filters across ALL pages (allRows); otherwise the page.
+  const displayRows = (() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return batchMode && !batchLoading ? batchRows : rows
+    const base = batchMode && !batchLoading ? batchRows : allRows
+    return base.filter(r =>
+      (r.keep?.canonical_name ?? '').toLowerCase().includes(q) ||
+      (r.drop?.canonical_name ?? '').toLowerCase().includes(q)
+    )
+  })()
 
   const handleFilterChange = (f) => {
     setFilter(f)
@@ -573,6 +633,14 @@ export default function VenueCandidates() {
             Venues con mismo nombre y coords idénticas — uno tiene city=NULL
           </div>
         </div>
+        <input
+          type="text"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="Filtrar por nombre de venue…"
+          className="ml-6 flex-1 max-w-md text-xs border border-gray-300 rounded px-2 py-1.5 focus:outline-none focus:border-blue-400"
+          data-testid="candidate-search"
+        />
         <div className="ml-auto flex items-center gap-2">
           {['pending', 'approved', 'rejected', 'merged', 'rolled_back', 'all'].map(s => (
             <button
@@ -662,13 +730,19 @@ export default function VenueCandidates() {
 
       {/* Stats bar */}
       <div className="px-4 py-2 bg-gray-50 border-b border-gray-200 text-xs text-gray-500 flex gap-4 flex-shrink-0">
-        <span>{total} candidatos</span>
+        <span>
+          {searchActive
+            ? (allLoading
+                ? 'Buscando en todas las páginas…'
+                : `${displayRows.length} de ${total} candidatos (filtrado, todas las páginas)`)
+            : `${total} candidatos`}
+        </span>
         {batchMode && !batchLoading && (
           <span className="text-blue-600">modo lote: mostrando todas las páginas</span>
         )}
         <span className="ml-auto">
-          Página {page} de {pages || 1}
-          {pages > 1 && (
+          {!searchActive && <>Página {page} de {pages || 1}</>}
+          {!searchActive && pages > 1 && (
             <>
               <button
                 onClick={() => setPage(p => Math.max(1, p - 1))}
@@ -697,12 +771,14 @@ export default function VenueCandidates() {
         {!loading && error && (
           <div className="px-4 py-6 text-xs text-red-600 text-center">Error: {error}</div>
         )}
-        {!loading && !error && rows.length === 0 && (
+        {!loading && !error && displayRows.length === 0 && (
           <div className="px-4 py-6 text-xs text-gray-400 text-center">
-            No hay candidatos con status "{filter}".
+            {search.trim()
+              ? `Ningún candidato "${filter}" coincide con "${search.trim()}".`
+              : `No hay candidatos con status "${filter}".`}
           </div>
         )}
-        {!loading && !error && (batchMode && !batchLoading ? batchRows : rows).map(row => (
+        {!loading && !error && displayRows.map(row => (
           <CandidateRow
             key={row.id}
             row={row}
