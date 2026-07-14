@@ -31,6 +31,117 @@ export async function search(req, res, _user) {
   res.status(200).json({ ok: true, venues: data })
 }
 
+// GET /api/admin/venues/duplicates
+// Read-only scan of active venues for likely-duplicate groups. Groups by an
+// accent/punctuation-normalized canonical_name, then classifies each multi-row
+// group into a bucket the operator can act on:
+//   null_city    — one member has city=NULL, coords <200m (the generator's class)
+//   city_variant — same coords <1km, different non-null city strings (the case
+//                  no generator can judge — needs a human to pick keep)
+//   distinct     — same name but >1km apart (usually legitimately different venues)
+// Each group returns its members + bucket + max pairwise distance, so the UI can
+// pre-fill a manual merge proposal. On-demand only (not per-keystroke).
+function normalizeName(s) {
+  return (s ?? '')
+    .toLowerCase()
+    .normalize('NFD').replace(/\p{Diacritic}/gu, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  if (lat1 == null || lat2 == null || lng1 == null || lng2 == null) return null
+  const R = 6371
+  const dLat = (lat2 - lat1) * Math.PI / 180
+  const dLng = (lng2 - lng1) * Math.PI / 180
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2
+  return 2 * R * Math.asin(Math.sqrt(a))
+}
+
+export async function duplicates(req, res, _user) {
+  const db = getAdminClient()
+
+  // Page through all active venues (≈2k rows).
+  const all = []
+  const PAGE = 1000
+  for (let page = 0; page < 20; page++) {
+    const { data, error } = await db
+      .from('venues')
+      .select('id, canonical_name, city, lat, lng, event_count')
+      .is('merged_into', null)
+      .range(page * PAGE, page * PAGE + PAGE - 1)
+    if (error) return serverError(res, 'duplicates scan failed', error)
+    if (!data || data.length === 0) break
+    all.push(...data)
+    if (data.length < PAGE) break
+  }
+
+  // Group by normalized name.
+  const byName = new Map()
+  for (const v of all) {
+    const k = normalizeName(v.canonical_name)
+    if (!k) continue
+    if (!byName.has(k)) byName.set(k, [])
+    byName.get(k).push(v)
+  }
+
+  const groups = []
+  for (const [key, members] of byName) {
+    if (members.length < 2) continue
+
+    // Max pairwise distance across the group (null if any member lacks coords).
+    let maxDist = 0
+    let anyNullDist = false
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        const d = haversineKm(members[i].lat, members[i].lng, members[j].lat, members[j].lng)
+        if (d == null) anyNullDist = true
+        else if (d > maxDist) maxDist = d
+      }
+    }
+
+    const cities = new Set(members.map(m => m.city).filter(Boolean))
+    const hasNullCity = members.some(m => !m.city)
+
+    let bucket
+    if (hasNullCity && cities.size <= 1 && (anyNullDist || maxDist < 0.2)) {
+      bucket = 'null_city'
+    } else if (cities.size > 1 && !anyNullDist && maxDist < 1) {
+      bucket = 'city_variant'
+    } else {
+      bucket = 'distinct'
+    }
+
+    groups.push({
+      key,
+      bucket,
+      distance_km: anyNullDist ? null : Number(maxDist.toFixed(3)),
+      members: members.map(m => ({
+        id: m.id,
+        canonical_name: m.canonical_name,
+        city: m.city,
+        event_count: m.event_count,
+        lat: m.lat,
+        lng: m.lng,
+      })),
+    })
+  }
+
+  // Priority order: city_variant (highest operator value) → null_city → distinct;
+  // within a bucket, larger groups / more events first.
+  const bucketRank = { city_variant: 0, null_city: 1, distinct: 2 }
+  groups.sort((a, b) => {
+    if (bucketRank[a.bucket] !== bucketRank[b.bucket]) return bucketRank[a.bucket] - bucketRank[b.bucket]
+    const evA = a.members.reduce((n, m) => n + (m.event_count ?? 0), 0)
+    const evB = b.members.reduce((n, m) => n + (m.event_count ?? 0), 0)
+    return evB - evA
+  })
+
+  const counts = groups.reduce((acc, g) => { acc[g.bucket] = (acc[g.bucket] ?? 0) + 1; return acc }, {})
+  res.status(200).json({ ok: true, groups, counts, scanned: all.length })
+}
+
 // GET /api/admin/venues
 export async function list(req, res, _user) {
   const search = (req.query.search ?? '').trim()

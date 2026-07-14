@@ -5,6 +5,7 @@ import VenueCatalog from './VenueCatalog.jsx'
 import VenueDiscrepancies from './VenueDiscrepancies.jsx'
 import EventCreateForm from './EventCreateForm.jsx'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
+import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
 import {
   isActionable,
@@ -16,6 +17,14 @@ import {
   conflictExplanation,
   conflictBadgeStyle,
   confidenceBand,
+  conflictTrustTier,
+  rawValuePatternKey,
+  emptyStateGuidance,
+  computeBatchEligibility,
+  stringSimilarity,
+  bestCandidateConfidence,
+  hasNoTrustedCandidate,
+  conflictVerdict,
   COPY,
 } from './conflict-meta.js'
 
@@ -55,6 +64,21 @@ async function apiFetch(path, method = 'GET', body = undefined) {
 
 function clusterKey(c) { return String(c.id) }
 
+// Groups an already-sorted conflict list by (provider, conflict_type), preserving
+// the existing priority-score order within each group. Group order follows the
+// order groups first appear in the input (i.e. still priority-driven overall).
+function groupConflicts(list) {
+  const groups = new Map()
+  for (const c of list) {
+    const key = rawValuePatternKey(c)
+    if (!groups.has(key)) {
+      groups.set(key, { key, provider: c.provider ?? '—', conflict_type: c.conflict_type ?? '—', items: [] })
+    }
+    groups.get(key).items.push(c)
+  }
+  return [...groups.values()]
+}
+
 function statusDotStyle(status, actionability) {
   if (status === 'resolution_failed')          return 'bg-red-500'
   if (status === 'in_review')                  return 'bg-blue-400'
@@ -68,24 +92,62 @@ function statusDotStyle(status, actionability) {
 // ClusterItem — left panel row
 // ---------------------------------------------------------------------------
 
-function ClusterItem({ cluster, isSelected, onClick }) {
+const TIER_DOT_COLOR = {
+  high:         'bg-green-500',
+  medium:       'bg-yellow-500',
+  low:          'bg-red-500',
+  no_candidate: 'bg-gray-300',
+  unknown:      'bg-gray-300',
+}
+
+function ClusterItem({ cluster, isSelected, onClick, batchMode, batchSelectable, batchEligible, batchChecked, onToggleBatch }) {
   const actionability = conflictActionability(cluster.conflict_type)
   const conf = cluster.avg_confidence != null
     ? (cluster.avg_confidence * 100).toFixed(0) + '%'
     : '—'
   const subtype = cluster.conflict_type === 'UNMATCHED' ? unmatchedSubtype(cluster) : null
+  const tier = conflictTrustTier(cluster)
 
   return (
-    <button
+    // div[role=button] rather than <button>: the batch-mode checkbox is a
+    // descendant, and interactive content inside a <button> is invalid HTML —
+    // several browsers render such checkboxes unclickable.
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={e => { if (e.key === 'Enter') onClick() }}
       className={[
-        'w-full text-left px-4 py-3 border-b border-gray-200',
+        'w-full text-left px-4 py-3 border-b border-gray-200 cursor-pointer',
         'hover:bg-gray-50 transition-colors',
         isSelected ? 'bg-blue-50 border-l-2 border-l-blue-500' : 'border-l-2 border-l-transparent',
         actionability === 'non_actionable' ? 'opacity-60' : '',
       ].join(' ')}
     >
       <div className="flex items-center gap-2 mb-1">
+        {batchMode && (
+          batchSelectable ? (
+            <input
+              type="checkbox"
+              checked={batchChecked}
+              onClick={e => e.stopPropagation()}
+              onChange={e => onToggleBatch?.(cluster.id, e.target.checked)}
+              title={batchEligible
+                ? 'Verificado — el candidato coincide con los eventos'
+                : 'Sin verificación automática — se usará el candidato principal; revisá antes de confirmar'}
+              className={`flex-shrink-0 ${batchEligible ? '' : 'accent-amber-500'}`}
+            />
+          ) : (
+            <span
+              className="w-3 h-3 flex-shrink-0 rounded-sm border border-gray-300 bg-gray-100"
+              title="Sin candidato — no se puede resolver en lote"
+            />
+          )
+        )}
+        <span
+          className={`w-2 h-2 rounded-full flex-shrink-0 ${TIER_DOT_COLOR[tier]}`}
+          title={`trust tier: ${tier}`}
+        />
         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDotStyle(cluster.status, actionability)}`} />
         <span className="text-gray-900 font-semibold truncate">
           {cluster.raw_value
@@ -115,7 +177,7 @@ function ClusterItem({ cluster, isSelected, onClick }) {
           </span>
         )}
       </div>
-    </button>
+    </div>
   )
 }
 
@@ -211,23 +273,6 @@ function NonActionableNotice({ conflictType }) {
 }
 
 // ---------------------------------------------------------------------------
-// Levenshtein similarity — rough name-mismatch detection
-// ---------------------------------------------------------------------------
-
-function stringSimilarity(a, b) {
-  const s = a.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
-  const t = b.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
-  if (s === t) return 1
-  const m = s.length, n = t.length
-  if (m === 0 || n === 0) return 0
-  const dp = Array.from({ length: m + 1 }, (_, i) => Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)))
-  for (let i = 1; i <= m; i++)
-    for (let j = 1; j <= n; j++)
-      dp[i][j] = s[i-1] === t[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
-  return 1 - dp[m][n] / Math.max(m, n)
-}
-
-// ---------------------------------------------------------------------------
 // CandidateCard
 // ---------------------------------------------------------------------------
 
@@ -282,7 +327,14 @@ function ConflictResolutionPanel({
   scopeGlobal, setScopeGlobal, lowConfAcknowledged, setLowConfAcknowledged,
   opStatus, onCreateRule, apiFetchFn,
 }) {
-  const selectedCandidate = candidates.find(c => c.id === selectedEntityId) ?? null
+  // A manually created entity (via GeoEntityCreateForm) isn't in `candidates`
+  // or GeoEntityCombobox's search results, so lookups by id would otherwise
+  // silently fail — track it here so selectedCandidate/GeoEntityCombobox both
+  // resolve it correctly once selected.
+  const [manualEntity, setManualEntity] = useState(null)
+  const lookupPool = manualEntity ? [...candidates, manualEntity] : candidates
+
+  const selectedCandidate = lookupPool.find(c => c.id === selectedEntityId) ?? null
   const isLowConf = selectedCandidate != null && selectedCandidate.confidence < 0.65
   const showNameMismatch = selectedCandidate != null && cluster.raw_value &&
     stringSimilarity(cluster.raw_value, selectedCandidate.display_name) < 0.4
@@ -296,28 +348,68 @@ function ConflictResolutionPanel({
     <div className="mb-6" data-testid="conflict-resolution-panel">
 
       {/* State A: no candidates — search directly */}
-      {candidates.length === 0 && (
-        <div className="mb-4">
-          <p className="text-xs text-gray-500 mb-1 font-semibold">{COPY.noCandidates}</p>
-          <p className="text-xs text-gray-400 mb-2">{COPY.noCandidatesDetail}</p>
-          <GeoEntityCombobox
-            apiFetch={apiFetchFn}
-            candidates={[]}
-            value={selectedEntityId}
-            onChange={setSelectedEntityId}
-            disabled={opStatus === 'loading'}
-            data-testid="geo-entity-combobox"
-          />
-        </div>
-      )}
+      {candidates.length === 0 && (() => {
+        const guidance = emptyStateGuidance(cluster)
+        const guidanceText = guidance === 'likely_new_place' ? COPY.emptyStateNewPlace
+                           : guidance === 'likely_noise'      ? COPY.emptyStateNoise
+                           : COPY.noCandidatesDetail
+        return (
+          <div className="mb-4">
+            <p className="text-xs text-gray-500 mb-1 font-semibold">{COPY.noCandidates}</p>
+            <p className="text-xs text-gray-400 mb-2">{guidanceText}</p>
+            <GeoEntityCombobox
+              apiFetch={apiFetchFn}
+              candidates={manualEntity ? [manualEntity] : []}
+              value={selectedEntityId}
+              onChange={setSelectedEntityId}
+              disabled={opStatus === 'loading'}
+              data-testid="geo-entity-combobox"
+            />
+
+            {/* No result for this search — offer to create a new entity.
+                Advisory only: both this and the Ignorar action below always
+                remain available regardless of the guidance heuristic. */}
+            <details className="mt-2" open={guidance === 'likely_new_place'}>
+              <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
+                {COPY.createNewEntity}
+              </summary>
+              <div className="mt-2">
+                <GeoEntityCreateForm
+                  apiFetch={apiFetchFn}
+                  initialValues={{ display_name: cluster.raw_value ?? '' }}
+                  onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
+                  onCancel={() => {}}
+                />
+              </div>
+            </details>
+
+            {guidance === 'likely_noise' && (
+              <p className="text-xs text-gray-400 mt-2 italic">
+                Si no es un dato geográfico real, usá "{COPY.dismiss}" más abajo en lugar de crear una entidad.
+              </p>
+            )}
+          </div>
+        )
+      })()}
 
       {/* State B/C: 1+ candidates */}
-      {candidates.length > 0 && (
+      {candidates.length > 0 && (() => {
+        const noTrusted = hasNoTrustedCandidate(cluster)
+        return (
         <div className="mb-4">
+          {noTrusted && (
+            <div className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2" data-testid="no-trusted-candidate-banner">
+              <p className="text-xs font-semibold text-red-700 mb-1">{COPY.noTrustedCandidate}</p>
+              <p className="text-xs text-red-600">{COPY.noTrustedCandidateDetail}</p>
+            </div>
+          )}
+
           <p className="text-xs text-gray-400 uppercase tracking-widest mb-2">
-            {candidates.length === 1 ? COPY.suggestedCandidate : COPY.multipleCandidates}
+            {noTrusted
+              ? 'Candidatos débiles (no recomendados)'
+              : candidates.length === 1 ? COPY.suggestedCandidate : COPY.multipleCandidates}
           </p>
-          <div className="space-y-2" data-testid="candidate-list">
+          <div className={`space-y-2 ${noTrusted ? 'opacity-60' : ''}`} data-testid="candidate-list">
             {candidates.map(c => (
               <CandidateCard
                 key={c.id}
@@ -329,18 +421,33 @@ function ConflictResolutionPanel({
           </div>
 
           {/* Search for a different entity */}
-          <details className="mt-3">
+          <details className="mt-3" open={noTrusted}>
             <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
               {COPY.searchOther}
             </summary>
             <div className="mt-2">
               <GeoEntityCombobox
                 apiFetch={apiFetchFn}
-                candidates={[]}
+                candidates={manualEntity ? [manualEntity] : []}
                 value={selectedEntityId}
                 onChange={setSelectedEntityId}
                 disabled={opStatus === 'loading'}
                 data-testid="geo-entity-combobox-alt"
+              />
+            </div>
+          </details>
+
+          {/* No result found here either — offer to create a new entity */}
+          <details className="mt-2" open={noTrusted}>
+            <summary className="text-xs text-blue-600 cursor-pointer select-none hover:underline">
+              {COPY.createNewEntity}
+            </summary>
+            <div className="mt-2">
+              <GeoEntityCreateForm
+                apiFetch={apiFetchFn}
+                initialValues={{ display_name: cluster.raw_value ?? '' }}
+                onCreated={(entity) => { setManualEntity(entity); setSelectedEntityId(entity.id) }}
+                onCancel={() => {}}
               />
             </div>
           </details>
@@ -350,7 +457,8 @@ function ConflictResolutionPanel({
             <p className="mt-1 text-xs text-gray-400">Usando entidad seleccionada manualmente.</p>
           )}
         </div>
-      )}
+        )
+      })()}
 
       {/* Low-confidence acknowledgment */}
       {isLowConf && !lowConfAcknowledged && (
@@ -454,6 +562,7 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
   const [opMsg, setOpMsg]                         = useState('')
   const [lowConfAcknowledged, setLowConfAcknowledged] = useState(false)
   const [lastRuleId, setLastRuleId]               = useState(null)
+  const [discoveryApproved, setDiscoveryApproved] = useState(false)
 
   useEffect(() => {
     setSelectedEntityId(null)
@@ -462,6 +571,7 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
     setOpMsg('')
     setLowConfAcknowledged(false)
     setLastRuleId(null)
+    setDiscoveryApproved(false)
   }, [cluster.id])
 
   const candidates    = cluster.candidate_entities ?? []
@@ -543,7 +653,8 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
     try {
       await apiFetch(`conflicts/${cluster.id}/resolve-discovery`, 'POST', { action: 'approve' })
       setOpStatus('done')
-      setOpMsg('candidate approved — create the geo entity in the registry to complete resolution')
+      setOpMsg('candidate approved — create the geo entity below to complete resolution')
+      setDiscoveryApproved(true)
     } catch (err) {
       setOpStatus('error')
       setOpMsg(err.code === 'no_discovery_candidate' ? 'no pending discovery candidate found'
@@ -644,15 +755,24 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
         </div>
       </div>
 
+      {/* Verdict — one synthesized line stating what the screen concluded */}
+      <div className="mb-4 rounded border border-blue-100 bg-blue-50 px-3 py-2">
+        <p className="text-sm text-blue-900 font-medium">{conflictVerdict(cluster)}</p>
+      </div>
+
       {/* Stats */}
       <div className="grid grid-cols-3 gap-3 mb-6">
-        <Stat label="avg confidence" value={
+        <Stat label="best candidate match" value={
+          bestCandidateConfidence(cluster) != null
+            ? (bestCandidateConfidence(cluster) * 100).toFixed(0) + '%'
+            : '—'
+        } />
+        <Stat label="candidates" value={String(cluster.candidate_count ?? 0)} />
+        <Stat label="pipeline extraction confidence" value={
           cluster.avg_confidence != null
             ? (cluster.avg_confidence * 100).toFixed(1) + '%'
             : '—'
         } />
-        <Stat label="candidates" value={String(cluster.candidate_count ?? 0)} />
-        <Stat label="last seen" value={cluster.last_seen ?? '—'} />
       </div>
 
       {/* Why — always shown */}
@@ -772,6 +892,27 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
               Reject
             </button>
           </div>
+
+          {/* Candidate approved — close the loop by creating the geo_entities row
+              directly (previously a dead end: approval only flipped a
+              geo_entity_candidates status with no follow-up path). */}
+          {discoveryApproved && (
+            <div className="mt-3">
+              <GeoEntityCreateForm
+                apiFetch={apiFetchFn}
+                initialValues={{
+                  display_name: cluster.discovery_hints?.city_name ?? cluster.raw_value ?? '',
+                  country_code: cluster.discovery_hints?.country_code ?? '',
+                  region:       cluster.discovery_hints?.state_name ?? '',
+                }}
+                onCreated={() => {
+                  setOpMsg('geo entity created — conflict fully resolved')
+                  setTimeout(() => onAction('refresh'), 1000)
+                }}
+                onCancel={() => setDiscoveryApproved(false)}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -913,11 +1054,85 @@ export default function App({ session, onSignOut }) {
   const [eventsLoading, setEventsLoading]           = useState(false)
   const [ruleHistoryLoading, setRuleHistoryLoading] = useState(false)
   const [error, setError]                           = useState(null)
+  const [trustFilter, setTrustFilter]               = useState('all')
+  const [groupByPattern, setGroupByPattern]         = useState(false)
+  const [batchMode, setBatchMode]                   = useState(false)
+  const [batchEligibility, setBatchEligibility]     = useState(new Map()) // conflict.id -> {eligible, signals}
+  const [batchSelectedIds, setBatchSelectedIds]     = useState(new Set())
+  const [batchOpStatus, setBatchOpStatus]           = useState(new Map()) // conflict.id -> 'pending'|'ok'|'error'
+  const [batchRunning, setBatchRunning]             = useState(false)
+  const [batchSummary, setBatchSummary]             = useState(null)
 
   // Derived counts for header
   const actionableCount    = conflicts.filter(c => isActionable(c.conflict_type)).length
   const discoveryCount     = conflicts.filter(c => isDiscovery(c.conflict_type)).length
   const nonActionableCount = conflicts.filter(c => isNonActionable(c.conflict_type)).length
+
+  // Trust-tier filter — derived, not stored, so it never drifts from `conflicts`
+  const visibleConflicts = trustFilter === 'all'
+    ? conflicts
+    : conflicts.filter(c => conflictTrustTier(c) === trustFilter)
+
+  const tierCounts = {
+    high:         conflicts.filter(c => conflictTrustTier(c) === 'high').length,
+    medium:       conflicts.filter(c => conflictTrustTier(c) === 'medium').length,
+    low:          conflicts.filter(c => conflictTrustTier(c) === 'low').length,
+    no_candidate: conflicts.filter(c => conflictTrustTier(c) === 'no_candidate').length,
+  }
+
+  // Batch mode: compute eligibility for the currently-visible high-tier rows
+  // only (bounded — a handful of conflicts, not all of `conflicts`). Fetches
+  // each conflict's sample events since the plausibility guard needs the
+  // event's own `city`/`venue_name`, which isn't in the list row.
+  const toggleBatchMode = useCallback(async () => {
+    if (batchMode) {
+      setBatchMode(false)
+      setBatchSelectedIds(new Set())
+      setBatchSummary(null)
+      return
+    }
+    const highTierRows = conflicts.filter(c => conflictTrustTier(c) === 'high')
+    setBatchMode(true)
+    setBatchSummary(null)
+    const results = await Promise.all(highTierRows.map(async c => {
+      try {
+        const res = await apiFetch(`conflicts/${c.id}/events`)
+        const elig = computeBatchEligibility(c, res.events ?? [])
+        return [c.id, elig]
+      } catch {
+        return [c.id, { eligible: false, signals: {} }]
+      }
+    }))
+    const map = new Map(results)
+    setBatchEligibility(map)
+    // Pre-check every eligible row.
+    setBatchSelectedIds(new Set(results.filter(([, e]) => e.eligible).map(([id]) => id)))
+  }, [batchMode, conflicts])
+
+  const toggleBatchSelection = useCallback((id, checked) => {
+    setBatchSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id); else next.delete(id)
+      return next
+    })
+  }, [])
+
+  // Any visible row with at least one candidate can be batch-resolved (to its
+  // top candidate). Rows failing the automatic plausibility check remain
+  // checkable — the guard only controls pre-checking and flags them amber —
+  // so the operator can still batch-accept after their own review.
+  const batchSelectableIds = visibleConflicts
+    .filter(c => (c.candidate_entities?.length ?? 0) > 0)
+    .map(c => c.id)
+  const allBatchSelected = batchSelectableIds.length > 0 &&
+    batchSelectableIds.every(id => batchSelectedIds.has(id))
+  const unverifiedSelectedCount = [...batchSelectedIds]
+    .filter(id => !(batchEligibility.get(id)?.eligible)).length
+
+  const toggleSelectAll = useCallback((checked) => {
+    setBatchSelectedIds(checked ? new Set(batchSelectableIds) : new Set())
+  }, [batchSelectableIds.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+
 
   useEffect(() => {
     Promise.all([
@@ -934,6 +1149,15 @@ export default function App({ session, onSignOut }) {
       setLoading(false)
     })
   }, [])
+
+  // Deselect if a filter change hides the currently-selected conflict —
+  // mirrors the same "if selected item disappears, deselect" pattern used
+  // in refreshClusters below.
+  useEffect(() => {
+    if (selected && !visibleConflicts.some(c => c.id === selected.id)) {
+      setSelected(null)
+    }
+  }, [trustFilter]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selected?.id) { setSampleEvents([]); return }
@@ -983,16 +1207,68 @@ export default function App({ session, onSignOut }) {
     setRefreshing(false)
   }, [selected])
 
+  // Bounded-concurrency loop over the existing single-conflict resolve-rule
+  // endpoint — reuses all its validation/locking/audit logic per row rather
+  // than a new batch RPC. Provider-scoped only for this first cut (no global
+  // option in batch mode).
+  const handleBatchAccept = useCallback(async () => {
+    const ids = [...batchSelectedIds]
+    if (ids.length === 0) return
+    setBatchRunning(true)
+    setBatchSummary(null)
+    const statusMap = new Map(ids.map(id => [id, 'pending']))
+    setBatchOpStatus(new Map(statusMap))
+
+    const CHUNK = 3
+    const failures = []
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK)
+      await Promise.all(chunk.map(async id => {
+        const cluster = conflicts.find(c => c.id === id)
+        const candidate = cluster?.candidate_entities?.[0]
+        if (!cluster || !candidate) {
+          statusMap.set(id, 'error')
+          failures.push({ id, message: 'missing conflict or candidate' })
+          setBatchOpStatus(new Map(statusMap))
+          return
+        }
+        try {
+          await apiFetch(`conflicts/${id}/resolve-rule`, 'POST', {
+            geo_entity_id:  candidate.id,
+            provider_scope: cluster.provider,
+          })
+          statusMap.set(id, 'ok')
+        } catch (err) {
+          statusMap.set(id, 'error')
+          failures.push({ id, raw_value: cluster.raw_value, message: err.message })
+        }
+        setBatchOpStatus(new Map(statusMap))
+      }))
+    }
+
+    const okCount = [...statusMap.values()].filter(s => s === 'ok').length
+    setBatchSummary({ ok: okCount, fail: failures.length, failures })
+    // Drop resolved rows from the selection so the count doesn't go stale —
+    // only failures stay selected for retry.
+    setBatchSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const [id, s] of statusMap) if (s === 'ok') next.delete(id)
+      return next
+    })
+    setBatchRunning(false)
+    refreshClusters()
+  }, [batchSelectedIds, conflicts, refreshClusters])
+
   const handleAction = useCallback((type) => {
     if (type === 'refresh') refreshClusters()
   }, [refreshClusters])
 
   const navigate = useCallback((dir) => {
-    if (!conflicts.length) return
-    const idx = selected ? conflicts.findIndex(c => c.id === selected.id) : -1
-    const next = conflicts[Math.max(0, Math.min(conflicts.length - 1, idx + dir))]
+    if (!visibleConflicts.length) return
+    const idx = selected ? visibleConflicts.findIndex(c => c.id === selected.id) : -1
+    const next = visibleConflicts[Math.max(0, Math.min(visibleConflicts.length - 1, idx + dir))]
     if (next) setSelected(next)
-  }, [conflicts, selected])
+  }, [visibleConflicts, selected])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -1094,17 +1370,137 @@ export default function App({ session, onSignOut }) {
             {refreshing ? '…' : '↻'}
           </button>
         </div>
+
+        {/* Trust-tier filter pills */}
+        <div className="px-3 py-2 border-b border-gray-200 flex flex-wrap gap-1">
+          {[
+            ['all',          COPY.filterAll,         conflicts.length],
+            ['high',         COPY.filterHighConf,    tierCounts.high],
+            ['medium',       COPY.filterMediumConf,  tierCounts.medium],
+            ['low',          COPY.filterLowConf,     tierCounts.low],
+            ['no_candidate', COPY.filterNoCandidate, tierCounts.no_candidate],
+          ].map(([key, label, count]) => (
+            <button
+              key={key}
+              onClick={() => setTrustFilter(key)}
+              className={[
+                'text-xs px-2 py-0.5 rounded-full border',
+                trustFilter === key
+                  ? 'bg-gray-900 text-white border-gray-900'
+                  : 'text-gray-500 border-gray-300 hover:border-gray-400',
+              ].join(' ')}
+            >
+              {label} ({count})
+            </button>
+          ))}
+          <button
+            onClick={() => setGroupByPattern(v => !v)}
+            className={[
+              trustFilter === 'high' ? '' : 'ml-auto',
+              'text-xs px-2 py-0.5 rounded-full border',
+              groupByPattern
+                ? 'bg-gray-900 text-white border-gray-900'
+                : 'text-gray-500 border-gray-300 hover:border-gray-400',
+            ].join(' ')}
+            title={COPY.groupToggle}
+          >
+            {COPY.groupToggle}
+          </button>
+          {trustFilter === 'high' && (
+            <button
+              onClick={toggleBatchMode}
+              className={[
+                'ml-auto text-xs px-2 py-0.5 rounded-full border',
+                batchMode
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'text-blue-600 border-blue-300 hover:border-blue-400',
+              ].join(' ')}
+            >
+              {batchMode ? COPY.batchModeOff : COPY.batchModeToggle}
+            </button>
+          )}
+        </div>
+
+        {/* Batch confirm bar */}
+        {batchMode && (
+          <div className="px-3 py-2 border-b border-gray-200 bg-blue-50">
+            <label className="flex items-center gap-2 mb-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allBatchSelected}
+                onChange={e => toggleSelectAll(e.target.checked)}
+                disabled={batchRunning || batchSelectableIds.length === 0}
+                data-testid="batch-select-all"
+              />
+              <span className="text-xs text-blue-700 font-medium">
+                {COPY.batchSelectAll(batchSelectableIds.length)}
+              </span>
+            </label>
+            <p className="text-xs text-blue-700 mb-1.5">
+              {COPY.batchSelected(batchSelectedIds.size)}
+            </p>
+            {unverifiedSelectedCount > 0 && (
+              <p className="text-xs text-amber-700 mb-1.5" data-testid="batch-unverified-warning">
+                {COPY.batchUnverified(unverifiedSelectedCount)}
+              </p>
+            )}
+            {batchSummary && (
+              <p className={`text-xs mb-1.5 ${batchSummary.fail > 0 ? 'text-orange-700' : 'text-green-700'}`}>
+                {COPY.batchResult(batchSummary.ok, batchSummary.fail)}
+                {batchSummary.failures.length > 0 && (
+                  <span className="block mt-1 text-gray-500">
+                    {batchSummary.failures.map(f => `"${f.raw_value ?? f.id}": ${f.message}`).join(' · ')}
+                  </span>
+                )}
+              </p>
+            )}
+            <button
+              onClick={handleBatchAccept}
+              disabled={batchSelectedIds.size === 0 || batchRunning}
+              className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+            >
+              {batchRunning ? COPY.batchConfirming : COPY.batchConfirm(batchSelectedIds.size)}
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto">
-          {conflicts.length === 0 ? (
+          {visibleConflicts.length === 0 ? (
             <div className="px-4 py-6 text-xs text-gray-400 text-center">
               No open conflicts.
             </div>
-          ) : conflicts.map(c => (
+          ) : groupByPattern ? (
+            groupConflicts(visibleConflicts).map(group => (
+              <div key={group.key}>
+                <div className="px-4 py-1.5 bg-gray-50 border-b border-gray-200 text-xs text-gray-500 font-medium sticky top-0">
+                  {COPY.groupHeader(group.provider, group.conflict_type, group.items.length)}
+                </div>
+                {group.items.map(c => (
+                  <ClusterItem
+                    key={clusterKey(c)}
+                    cluster={c}
+                    isSelected={selected?.id === c.id}
+                    onClick={() => setSelected(c)}
+                    batchMode={batchMode}
+                    batchSelectable={(c.candidate_entities?.length ?? 0) > 0}
+                    batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
+                    batchChecked={batchSelectedIds.has(c.id)}
+                    onToggleBatch={toggleBatchSelection}
+                  />
+                ))}
+              </div>
+            ))
+          ) : visibleConflicts.map(c => (
             <ClusterItem
               key={clusterKey(c)}
               cluster={c}
               isSelected={selected?.id === c.id}
               onClick={() => setSelected(c)}
+              batchMode={batchMode}
+              batchSelectable={(c.candidate_entities?.length ?? 0) > 0}
+              batchEligible={batchEligibility.get(c.id)?.eligible ?? false}
+              batchChecked={batchSelectedIds.has(c.id)}
+              onToggleBatch={toggleBatchSelection}
             />
           ))}
         </div>

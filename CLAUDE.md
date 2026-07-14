@@ -62,7 +62,8 @@ Single-page React app (Vite + Supabase) for an internal editorial ops team. No r
 | `src/api/router.js` | Server: dispatches by path segments + HTTP method |
 | `src/api/handlers/events.js` | Server: create, update, publish, cancel, audit handlers |
 | `src/api/handlers/venues.js` | Server: venue list, detail, update (PATCH via `edit_venue` RPC), search handlers |
-| `src/api/handlers/candidates.js` | Server: venue-candidates list, approve, reject, restore-pending, merge, rollback |
+| `src/api/handlers/candidates.js` | Server: venue-candidates list, create (manual merge proposal), approve, reject, restore-pending, merge, rollback |
+| `src/VenueMergeProposeForm.jsx` | Operator UI to propose a manual venue merge (pick partner, choose keep/drop) → POST /venue-candidates |
 | `src/api/handlers/conflicts.js` | Server: conflict queue reads + 6 resolution actions |
 | `api/admin.js` | Vercel function entry point (1 of 2 functions) |
 | `api/health.js` | GET /api/health → {ok:true} (2 of 2 functions) |
@@ -116,6 +117,8 @@ GET  /api/admin/conflicts                         → active conflict list
 GET  /api/admin/conflicts/:id/events              → sample events
 GET  /api/admin/conflicts/:id/rules               → canonical rule history
 GET  /api/admin/geo-entities                      → geo entity picker
+POST /api/admin/geo-entities                      → create geo entity (create_geo_entity RPC)
+GET  /api/admin/geo-lookup?q=                     → external place lookup (server-side Nominatim proxy; feeds GeoEntityCreateForm)
 POST /api/admin/conflicts/:id/in-review           → mark in review
 POST /api/admin/conflicts/:id/dismiss             → dismiss conflict
 POST /api/admin/conflicts/:id/provider-bug        → mark provider bug

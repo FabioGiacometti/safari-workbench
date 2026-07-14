@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import VenueEditForm from './VenueEditForm.jsx'
 import VenueCreateForm from './VenueCreateForm.jsx'
+import VenueMergeProposeForm from './VenueMergeProposeForm.jsx'
 import { authClient } from './LoginForm.jsx'
 
 async function adminFetch(path, options = {}) {
@@ -16,6 +17,25 @@ async function adminFetch(path, options = {}) {
 }
 
 const PAGE_SIZE = 100
+
+// Throwing variant for callers that want try/catch with err.code (the merge
+// propose form). Mirrors App.jsx's apiFetch contract.
+async function adminFetchThrow(path, options = {}) {
+  const result = await adminFetch(path, options)
+  if (!result.ok) {
+    const err = new Error(result.error ?? `HTTP ${result.status}`)
+    err.status = result.status
+    err.code   = result.error
+    throw err
+  }
+  return result
+}
+
+async function fetchDuplicates() {
+  const result = await adminFetch('/venues/duplicates')
+  if (!result.ok) throw new Error(result.error ?? 'duplicates scan failed')
+  return { groups: result.groups ?? [], counts: result.counts ?? {}, scanned: result.scanned ?? 0 }
+}
 
 // ---------------------------------------------------------------------------
 // Data fetching — serverized via /api/admin/venues*
@@ -108,7 +128,7 @@ function Pill({ children, color = 'gray' }) {
 // VenueDetail — panel derecho
 // ---------------------------------------------------------------------------
 
-function VenueDetail({ venueId, onNavigateTo, onEditRequest }) {
+function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
   const [venue, setVenue]               = useState(null)
   const [genres, setGenres]             = useState([])
   const [events, setEvents]             = useState([])
@@ -228,14 +248,25 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest }) {
       <div className="mb-5">
         <div className="flex items-start justify-between gap-2 mb-1">
           <h1 className="text-lg font-bold text-gray-900">{venue.canonical_name}</h1>
-          {onEditRequest && !venue.merged_into && (
-            <button
-              onClick={onEditRequest}
-              className="shrink-0 text-[10px] px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700"
-            >
-              ✏ Editar
-            </button>
-          )}
+          <div className="flex gap-2 shrink-0">
+            {onProposeMerge && !venue.merged_into && (
+              <button
+                onClick={() => onProposeMerge(venue)}
+                className="text-[10px] px-3 py-1.5 border border-blue-300 text-blue-600 rounded hover:border-blue-400"
+                title="Proponer merge con otro venue duplicado"
+              >
+                ⧉ Proponer merge
+              </button>
+            )}
+            {onEditRequest && !venue.merged_into && (
+              <button
+                onClick={onEditRequest}
+                className="text-[10px] px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700"
+              >
+                ✏ Editar
+              </button>
+            )}
+          </div>
           {onEditRequest && venue.merged_into && (
             <button
               onClick={onEditRequest}
@@ -652,6 +683,76 @@ function VenueRow({ venue, isSelected, onClick }) {
 }
 
 // ---------------------------------------------------------------------------
+// DuplicateGroups — the "Duplicados" sub-view list (item #3)
+// ---------------------------------------------------------------------------
+
+const BUCKET_META = {
+  city_variant: { label: 'ciudad distinta', color: 'bg-red-100 text-red-700',    hint: 'Mismas coords, ciudad distinta — revisar y elegir cuál queda.' },
+  null_city:    { label: 'sin ciudad',      color: 'bg-yellow-100 text-yellow-700', hint: 'Uno sin ciudad — normalmente el generador los detecta.' },
+  distinct:     { label: 'lejanos',         color: 'bg-gray-100 text-gray-500',   hint: 'Mismo nombre pero lejos — probablemente lugares distintos.' },
+}
+
+function DuplicateGroups({ groups, counts, loading, error, onProposeMerge, onSelectVenue, onReload }) {
+  if (loading) return <div className="px-4 py-6 text-xs text-gray-400 text-center">Escaneando venues…</div>
+  if (error)   return <div className="px-4 py-6 text-xs text-red-600 text-center">Error: {error}</div>
+  if (groups.length === 0) return <div className="px-4 py-6 text-xs text-gray-400 text-center">No se encontraron grupos duplicados.</div>
+
+  return (
+    <div>
+      <div className="px-3 py-2 bg-purple-50 border-b border-purple-100 flex items-center gap-2 flex-wrap">
+        <span className="text-[10px] text-purple-700 font-medium">{groups.length} grupos</span>
+        {Object.entries(counts).map(([b, n]) => (
+          <span key={b} className={`text-[10px] px-1.5 py-0.5 rounded ${BUCKET_META[b]?.color ?? 'bg-gray-100'}`}>
+            {BUCKET_META[b]?.label ?? b}: {n}
+          </span>
+        ))}
+        <button onClick={onReload} className="ml-auto text-[10px] text-purple-600 hover:text-purple-800">↻ re-escanear</button>
+      </div>
+
+      {groups.map(g => {
+        const meta = BUCKET_META[g.bucket] ?? BUCKET_META.distinct
+        return (
+          <div key={g.key} className="border-b border-gray-200 px-4 py-3">
+            <div className="flex items-center gap-2 mb-2">
+              <span className={`text-[10px] px-1.5 py-0.5 rounded ${meta.color}`}>{meta.label}</span>
+              {g.distance_km != null && <span className="text-[10px] text-gray-400">{g.distance_km} km</span>}
+              <span className="text-[10px] text-gray-400 ml-auto">{g.members.length} venues</span>
+            </div>
+            <div className="space-y-1">
+              {g.members.map(m => (
+                <button
+                  key={m.id}
+                  onClick={() => onSelectVenue(m.id)}
+                  className="w-full text-left flex items-center gap-2 rounded px-2 py-1 hover:bg-gray-50"
+                >
+                  <span className="text-xs text-gray-900 flex-1 truncate">{m.canonical_name}</span>
+                  <span className="text-[10px] text-gray-500 shrink-0">{m.city ?? <em className="text-orange-400 not-italic">sin ciudad</em>}</span>
+                  <span className="text-[10px] text-gray-400 font-mono shrink-0 w-8 text-right">{m.event_count ?? 0}</span>
+                </button>
+              ))}
+            </div>
+            {/* Propose merge for the first-vs-rest pairing. For a 2-member group
+                this is the obvious pair; for larger groups the operator picks
+                the partner in the form (base is the highest-event member). */}
+            {g.bucket !== 'distinct' && g.members.length >= 2 && (
+              <button
+                onClick={() => {
+                  const sorted = [...g.members].sort((a, b) => (b.event_count ?? 0) - (a.event_count ?? 0))
+                  onProposeMerge(sorted[0], g.members.length === 2 ? sorted[1] : null)
+                }}
+                className="mt-2 text-[10px] px-2 py-1 bg-blue-600 text-white rounded hover:bg-blue-700"
+              >
+                ⧉ Proponer merge
+              </button>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // VenueCatalog — componente principal
 // ---------------------------------------------------------------------------
 
@@ -677,6 +778,17 @@ export default function VenueCatalog() {
   const [createMode, setCreateMode] = useState(false)
   const [saveResult, setSaveResult] = useState(null)
   const [createResult, setCreateResult] = useState(null)
+
+  // Merge-propose mode: { baseVenue, prefillPartner? } | null
+  const [mergeProposal, setMergeProposal] = useState(null)
+  const [proposeResult, setProposeResult] = useState(null)
+
+  // Duplicates sub-view (item #3): left panel switches to duplicate-groups mode
+  const [dupView, setDupView]       = useState(false)
+  const [dupGroups, setDupGroups]   = useState([])
+  const [dupCounts, setDupCounts]   = useState({})
+  const [dupLoading, setDupLoading] = useState(false)
+  const [dupError, setDupError]     = useState(null)
 
   // Debounce search
   const searchTimer = useRef(null)
@@ -750,6 +862,41 @@ export default function VenueCatalog() {
     setSelectedId(result.venue_id)
     setOffset(0)
     load()
+  }
+
+  const loadDuplicates = useCallback(async () => {
+    setDupLoading(true)
+    setDupError(null)
+    try {
+      const { groups, counts } = await fetchDuplicates()
+      setDupGroups(groups)
+      setDupCounts(counts)
+    } catch (err) {
+      setDupError(err.message)
+    }
+    setDupLoading(false)
+  }, [])
+
+  function enterDupView() {
+    setDupView(true)
+    setEditMode(false)
+    setCreateMode(false)
+    setMergeProposal(null)
+    if (dupGroups.length === 0) loadDuplicates()
+  }
+
+  // Open the merge-propose panel. `partner` optional (from the dup report pair).
+  function handleProposeMerge(baseVenue, partner = null) {
+    setMergeProposal({ baseVenue, prefillPartner: partner })
+    setEditMode(false)
+    setCreateMode(false)
+    setProposeResult(null)
+  }
+
+  function handleProposed(candidateId) {
+    setMergeProposal(null)
+    setProposeResult({ candidateId })
+    if (dupView) loadDuplicates()   // refresh the report if we came from it
   }
 
   const totalPages  = Math.ceil(total / PAGE_SIZE)
@@ -853,6 +1000,20 @@ export default function VenueCatalog() {
             >
               drift
             </button>
+
+            <div className="h-3 w-px bg-gray-200 self-center mx-0.5" />
+
+            <button
+              onClick={() => dupView ? setDupView(false) : enterDupView()}
+              className={[
+                'text-[10px] px-2 py-0.5 rounded border',
+                dupView
+                  ? 'bg-purple-600 text-white border-purple-600'
+                  : 'border-purple-300 text-purple-600 hover:border-purple-400',
+              ].join(' ')}
+            >
+              Duplicados
+            </button>
           </div>
 
           {/* Sort */}
@@ -906,31 +1067,55 @@ export default function VenueCatalog() {
           <span className="w-28 text-right">badges</span>
         </div>
 
-        {/* List */}
+        {/* List (or duplicates sub-view) */}
         <div className="flex-1 overflow-y-auto">
-          {loading && (
-            <div className="px-4 py-6 text-xs text-gray-400 text-center">Cargando…</div>
-          )}
-          {!loading && error && (
-            <div className="px-4 py-6 text-xs text-red-600 text-center">Error: {error}</div>
-          )}
-          {!loading && !error && rows.length === 0 && (
-            <div className="px-4 py-6 text-xs text-gray-400 text-center">Sin resultados.</div>
-          )}
-          {!loading && !error && rows.map(v => (
-            <VenueRow
-              key={v.id}
-              venue={v}
-              isSelected={selectedId === v.id}
-              onClick={() => handleSelectVenue(v.id)}
+          {dupView ? (
+            <DuplicateGroups
+              groups={dupGroups}
+              counts={dupCounts}
+              loading={dupLoading}
+              error={dupError}
+              onReload={loadDuplicates}
+              onSelectVenue={(id) => handleSelectVenue(id)}
+              onProposeMerge={handleProposeMerge}
             />
-          ))}
+          ) : (
+            <>
+              {loading && (
+                <div className="px-4 py-6 text-xs text-gray-400 text-center">Cargando…</div>
+              )}
+              {!loading && error && (
+                <div className="px-4 py-6 text-xs text-red-600 text-center">Error: {error}</div>
+              )}
+              {!loading && !error && rows.length === 0 && (
+                <div className="px-4 py-6 text-xs text-gray-400 text-center">Sin resultados.</div>
+              )}
+              {!loading && !error && rows.map(v => (
+                <VenueRow
+                  key={v.id}
+                  venue={v}
+                  isSelected={selectedId === v.id}
+                  onClick={() => handleSelectVenue(v.id)}
+                />
+              ))}
+            </>
+          )}
         </div>
       </div>
 
-      {/* RIGHT: detail, edit form, or create form */}
+      {/* RIGHT: detail, edit form, create form, or merge-propose form */}
       <div className="flex-1 overflow-hidden bg-gray-50 flex flex-col">
-        {createMode ? (
+        {mergeProposal ? (
+          <div className="flex-1 overflow-y-auto">
+            <VenueMergeProposeForm
+              apiFetch={adminFetchThrow}
+              baseVenue={mergeProposal.baseVenue}
+              prefillPartner={mergeProposal.prefillPartner}
+              onProposed={handleProposed}
+              onCancel={() => setMergeProposal(null)}
+            />
+          </div>
+        ) : createMode ? (
           <VenueCreateForm
             onCreated={handleCreated}
             onCancel={() => setCreateMode(false)}
@@ -953,11 +1138,17 @@ export default function VenueCatalog() {
                 ✓ Guardado — {saveResult.changes} campo(s) modificado(s)
               </div>
             )}
+            {proposeResult && (
+              <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
+                ✓ Merge propuesto — pendiente en la pestaña Venue Candidates
+              </div>
+            )}
             <div className="flex-1 overflow-y-auto">
               <VenueDetail
                 venueId={selectedId}
                 onNavigateTo={(id) => handleSelectVenue(id)}
                 onEditRequest={() => { setSaveResult(null); setEditMode(true) }}
+                onProposeMerge={(venue) => handleProposeMerge(venue)}
               />
             </div>
           </>

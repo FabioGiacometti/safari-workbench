@@ -95,36 +95,208 @@ export async function geoEntitySearch(req, res, _user) {
   return _geoEntitySearch(res, q)
 }
 
+// GET /api/admin/geo-lookup?q=
+// Proxies OpenStreetMap Nominatim so operators pick a validated real-world
+// place instead of typing geo data by hand (name/country/region/lat/lng are
+// then pre-filled into the create-entity form). Server-side so the required
+// identifying User-Agent lives in one place. Only called on explicit operator
+// action (button/Enter) — Nominatim's usage policy forbids autocomplete-style
+// per-keystroke queries.
+const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search'
+const NOMINATIM_UA  = 'SafariWorkbench/1.0 (internal editorial ops)'
+
+// Nominatim addresstype → geo_entities.level. Anything unmapped (roads,
+// buildings, POIs, waterways…) is dropped from the results.
+const LEVEL_BY_ADDRESSTYPE = {
+  city: 'city', town: 'city', village: 'city', hamlet: 'city',
+  municipality: 'city', suburb: 'city', neighbourhood: 'city',
+  state: 'state', province: 'state', region: 'state', county: 'state',
+  country: 'country',
+}
+
+export async function geoLookup(req, res, _user) {
+  const q = (req.query?.q ?? '').trim()
+  if (q.length < 2) return badRequest(res, 'query_too_short')
+
+  const params = new URLSearchParams({
+    q,
+    format: 'jsonv2',
+    addressdetails: '1',
+    limit: '8',
+    'accept-language': 'es',
+  })
+
+  let rows
+  try {
+    const upstream = await fetch(`${NOMINATIM_URL}?${params}`, {
+      headers: { 'User-Agent': NOMINATIM_UA },
+    })
+    if (!upstream.ok) {
+      return res.status(502).json({ ok: false, error: 'geo_lookup_upstream', upstream_status: upstream.status })
+    }
+    rows = await upstream.json()
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: 'geo_lookup_unreachable' })
+  }
+
+  const results = (Array.isArray(rows) ? rows : [])
+    .map(r => {
+      const level = LEVEL_BY_ADDRESSTYPE[r.addresstype]
+      if (!level || !r.name) return null
+      const a = r.address ?? {}
+      const lat = parseFloat(r.lat)
+      const lng = parseFloat(r.lon)
+      return {
+        name:         r.name,
+        display_name: r.display_name,
+        level,
+        country_code: a.country_code ?? null,
+        region:       a.state ?? a.province ?? a.region ?? null,
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+      }
+    })
+    .filter(Boolean)
+
+  res.status(200).json({ ok: true, results })
+}
+
+// Strips common Spanish/Latin accents — same map used by create_manual_venue
+// (unaccent extension is not installed; see 20260630_create_manual_venue_fix_slug.sql).
+function stripAccents(s) {
+  return s.replace(
+    /[áàäâãéèëêíìïîóòöôõúùüûñçÁÀÄÂÃÉÈËÊÍÌÏÎÓÒÖÔÕÚÙÜÛÑÇ]/g,
+    c => 'aaaaaeeeeiiiiooooouuuuncAAAAAEEEEIIIIOOOOOUUUUNC'['áàäâãéèëêíìïîóòöôõúùüûñçÁÀÄÂÃÉÈËÊÍÌÏÎÓÒÖÔÕÚÙÜÛÑÇ'.indexOf(c)]
+  )
+}
+
 async function _geoEntitySearch(res, q) {
   const db  = getAdminClient()
   const MAX = 20
 
-  // Fetch candidates: ilike on display_name covers most cases.
-  // We pull a larger set then rank client-side so exact/prefix wins over fuzzy.
-  const { data, error } = await db
-    .from('geo_entities')
-    .select('id, display_name, level, country_code, region')
-    .eq('status', 'active')
-    .ilike('display_name', `%${q}%`)
-    .limit(100)
+  // geo_entities.ascii_name holds a pre-computed accent-free form (populated for
+  // every active row) and normalized_forms/aliases hold known alternate spellings
+  // and abbreviations. The operator's query is itself accent-folded so "cordoba"
+  // matches ascii_name "Cordoba" the same way "córdoba" matches display_name
+  // "Córdoba" — previously only display_name was searched, so an unaccented query
+  // silently found nothing for entities whose display_name carries an accent.
+  const qAscii = stripAccents(q)
+  const SELECT = 'id, display_name, ascii_name, level, country_code, region, normalized_forms, aliases'
 
-  if (error) return serverError(res, 'geo entity search failed', error)
+  // Two separate ilike queries instead of a single .or(...) filter string —
+  // .or() takes a raw PostgREST filter expression, and interpolating raw user
+  // input into it risks malformed or attacker-influenced filter syntax (commas/
+  // parens have special meaning there). Two plain .ilike() calls avoid that.
+  const [byDisplayName, byAsciiName] = await Promise.all([
+    db.from('geo_entities').select(SELECT).eq('status', 'active').ilike('display_name', `%${q}%`).limit(100),
+    db.from('geo_entities').select(SELECT).eq('status', 'active').ilike('ascii_name', `%${qAscii}%`).limit(100),
+  ])
 
-  const lower = q.toLowerCase()
+  if (byDisplayName.error) return serverError(res, 'geo entity search failed', byDisplayName.error)
+  if (byAsciiName.error)   return serverError(res, 'geo entity search failed', byAsciiName.error)
+
+  const seen = new Set()
+  const data = []
+  for (const e of [...(byDisplayName.data ?? []), ...(byAsciiName.data ?? [])]) {
+    if (seen.has(e.id)) continue
+    seen.add(e.id)
+    data.push(e)
+  }
+
+  const lowerQ      = q.toLowerCase()
+  const lowerQAscii = qAscii.toLowerCase()
   const ranked = (data ?? [])
     .map(e => {
-      const name = e.display_name.toLowerCase()
-      const score = name === lower           ? 0   // exact
-                  : name.startsWith(lower)   ? 1   // prefix
-                  : name.includes(lower)     ? 2   // substring
-                  : 3                              // should not occur given ilike
-      return { ...e, _score: score }
+      const name       = e.display_name.toLowerCase()
+      const nameAscii  = (e.ascii_name || '').toLowerCase()
+      const forms      = [...(e.normalized_forms ?? []), ...(e.aliases ?? [])].map(f => f.toLowerCase())
+
+      const isExact  = name === lowerQ || nameAscii === lowerQAscii || forms.includes(lowerQ) || forms.includes(lowerQAscii)
+      const isPrefix = name.startsWith(lowerQ) || nameAscii.startsWith(lowerQAscii)
+      const isSubstr = name.includes(lowerQ) || nameAscii.includes(lowerQAscii) || forms.some(f => f.includes(lowerQ))
+
+      const score = isExact  ? 0
+                  : isPrefix ? 1
+                  : isSubstr ? 2
+                  : 3 // matched only via normalized_forms/aliases substring — still relevant, ranks last
+      const { ascii_name, normalized_forms, aliases, ...rest } = e
+      return { ...rest, _score: score }
     })
     .sort((a, b) => a._score - b._score || a.display_name.localeCompare(b.display_name))
     .slice(0, MAX)
     .map(({ _score, ...e }) => e)
 
   res.status(200).json({ ok: true, entities: ranked, query: q })
+}
+
+// Maps a create_geo_entity RPC error to an HTTP status + sanitized client
+// payload. Error messages use the same 'code:field:detail' format as
+// create_manual_venue/edit_venue.
+function mapCreateGeoEntityError(err) {
+  const msg   = err?.message ?? ''
+  const parts = msg.split(':')
+  const code  = (parts[0] ?? '').trim()
+  const field = (parts[1] ?? '').trim() || undefined
+
+  switch (code) {
+    case 'required':              return { status: 422, body: { ok: false, error: 'required', field } }
+    case 'invalid_type':          return { status: 400, body: { ok: false, error: 'invalid_type', field } }
+    case 'invalid_value':         return { status: 400, body: { ok: false, error: 'invalid_value', field } }
+    case 'invalid_coordinates':   return { status: 400, body: { ok: false, error: 'invalid_coordinates' } }
+    case 'invalid actor':         return { status: 400, body: { ok: false, error: 'invalid_actor' } }
+    case 'unknown field':         return { status: 400, body: { ok: false, error: 'unknown_field', field } }
+    case 'empty fields':          return { status: 400, body: { ok: false, error: 'missing_fields' } }
+    case 'duplicate_geo_entity':  return { status: 409, body: { ok: false, error: 'duplicate_geo_entity' } }
+    default:                      return null
+  }
+}
+
+// POST /api/admin/geo-entities
+// Body: { fields: { display_name, level, country_code?, region?, lat?, lng? }, override_reason? }
+export async function createGeoEntity(req, res, user) {
+  const body = req.body ?? {}
+
+  // Never accept created_by/actor from the browser — actor comes exclusively
+  // from the authenticated session, same convention as venues.create().
+  const fields = body.fields
+  const override_reason = typeof body.override_reason === 'string'
+    ? body.override_reason.trim() || null
+    : null
+
+  if (fields == null || typeof fields !== 'object' || Array.isArray(fields)) {
+    return badRequest(res, 'missing_fields')
+  }
+  if (Object.keys(fields).length === 0) return badRequest(res, 'missing_fields')
+
+  const actor = user.email
+  const db = getAdminClient()
+
+  const { data, error } = await db.rpc('create_geo_entity', {
+    p_fields:          fields,
+    p_actor:           actor,
+    p_override_reason: override_reason,
+  })
+
+  if (error) {
+    const mapped = mapCreateGeoEntityError(error)
+    if (mapped) return res.status(mapped.status).json(mapped.body)
+    return serverError(res, 'create_geo_entity rpc failed', error)
+  }
+
+  if (!data || data.ok !== true) {
+    return serverError(res, 'create_geo_entity returned non-ok', data)
+  }
+
+  // Re-fetch the full row so the client can immediately select it.
+  const { data: entity, error: fetchErr } = await db
+    .from('geo_entities')
+    .select('id, display_name, level, country_code, region, lat, lng')
+    .eq('id', data.geo_entity_id)
+    .single()
+
+  if (fetchErr) return serverError(res, 'geo entity fetch after create failed', fetchErr)
+
+  return res.status(201).json({ ok: true, geo_entity_id: data.geo_entity_id, entity })
 }
 
 // POST /api/admin/conflicts/:id/in-review
