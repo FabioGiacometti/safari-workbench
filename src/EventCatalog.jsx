@@ -412,14 +412,21 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
 
   useEffect(() => {
     if (!eventId) return
+    // Guard against out-of-order resolution: if the operator navigates to a
+    // second event before the first event's fetch resolves (the first was
+    // observed taking >1s for a 404 lookup), the stale response must not be
+    // allowed to overwrite state that by then belongs to a different eventId.
+    let cancelled = false
     setLoading(true); setError(null); setEvent(null)
     adminFetch(`/${eventId}`)
       .then(r => {
+        if (cancelled) return
         if (!r.ok) { setError(r.error ?? 'No se pudo cargar el evento'); return }
         setEvent(r.event)
       })
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false))
+      .catch(err => { if (!cancelled) setError(err.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [eventId])
 
   if (loading) return <div className="p-4 text-xs text-gray-400">Cargando…</div>
