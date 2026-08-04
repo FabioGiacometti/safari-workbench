@@ -13,16 +13,23 @@ import { useState, useEffect } from 'react'
 //   - Pending venue candidates  → GET /venue-candidates      → total (Postgres exact count, status=pending default)
 //   - Venues missing geo data   → GET /venues?no_city=true   → total (Postgres exact count)
 //
+//   - Upcoming events (Loop 2)  → GET /events?temporal=upcoming&limit=1 → total
+//     (Postgres exact count via the same `{ count: 'exact' }` + `.range()`
+//     pattern venues.list already uses — cheap because it's a head-style
+//     count, not a full-row fetch, and the underlying query is ordered/date-
+//     filtered the same way the catalog itself queries.)
+//
 // Metrics deliberately OMITTED (documented, not fabricated):
 //   - Open venue discrepancies: GET /discrepancies has no total/count field;
 //     it returns up to 500 rows capped by MAX_LIMIT with no exact-count option.
 //     Fetching all rows just to show a tile number would contradict the
 //     explicit instruction not to fetch hundreds of records merely to compute
 //     a count. Shown as a descriptive link-only card instead.
-//   - Recent manual events: GET / (events.list) returns up to 100 rows with
-//     no total field and is NOT filtered to "recent" — showing a raw
-//     `events.length` capped at 100 would misrepresent itself as a total.
-//     Shown as a descriptive link-only card instead.
+//   - Manual vs. provider event breakdown, events missing venue/image: would
+//     require either a second filtered count query per metric (multiplying
+//     Dashboard load latency for marginal value) or a dedicated aggregate
+//     endpoint — out of scope for this loop. The catalog itself surfaces
+//     these via its origin filter and per-row data-quality warnings.
 //   - Recent editorial activity: no cross-entity audit-log read endpoint
 //     exists (editorial_actions is only exposed scoped to a single event id
 //     via GET /:id/audit). Omitted entirely — see Audit section deferral.
@@ -55,6 +62,7 @@ export default function Dashboard({ apiFetch, onNavigate }) {
     openConflicts: null,
     pendingCandidates: null,
     venuesNoGeo: null,
+    upcomingEvents: null,
   })
 
   useEffect(() => {
@@ -66,12 +74,14 @@ export default function Dashboard({ apiFetch, onNavigate }) {
       apiFetch('conflicts'),
       apiFetch('venue-candidates?status=pending'),
       apiFetch('venues?no_city=true&limit=1'),
-    ]).then(([conflictsRes, candidatesRes, venuesRes]) => {
+      apiFetch('events?temporal=upcoming&limit=1'),
+    ]).then(([conflictsRes, candidatesRes, venuesRes, eventsRes]) => {
       if (cancelled) return
       setCounts({
         openConflicts:     conflictsRes.total ?? conflictsRes.rows?.length ?? null,
         pendingCandidates: candidatesRes.total ?? null,
         venuesNoGeo:       venuesRes.total ?? null,
+        upcomingEvents:    eventsRes.total ?? null,
       })
       setLoading(false)
     }).catch(err => {
@@ -129,8 +139,10 @@ export default function Dashboard({ apiFetch, onNavigate }) {
             testId="dashboard-card-discrepancies"
           />
           <Card
-            label="Eventos manuales"
-            description="Autoría, publicación y cancelación de eventos →"
+            label="Eventos próximos"
+            value={loading ? '…' : counts.upcomingEvents}
+            description="Catálogo unificado — manuales y de proveedores"
+            accent="text-purple-600"
             onClick={() => onNavigate('crear-evento')}
             testId="dashboard-card-events"
           />

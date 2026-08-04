@@ -3,6 +3,7 @@ import VenueEditForm from './VenueEditForm.jsx'
 import VenueCreateForm from './VenueCreateForm.jsx'
 import VenueMergeProposeForm from './VenueMergeProposeForm.jsx'
 import { authClient } from './LoginForm.jsx'
+import { buildHash } from './nav-config.js'
 
 async function adminFetch(path, options = {}) {
   const { data: { session } } = await authClient.auth.getSession()
@@ -334,6 +335,14 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
 
       {/* Eventos asociados */}
       <Section title={`Eventos asociados (${events.length} mostrados, real_count=${venue.real_event_count})`}>
+        <div className="mb-2">
+          <a
+            href={buildHash('crear-evento', null, { venue: venueId })}
+            className="inline-block text-[11px] text-blue-500 hover:text-blue-700"
+          >
+            Ver todos los eventos de este venue en el catálogo →
+          </a>
+        </div>
         {events.length === 0 ? (
           <p className="text-gray-400">Sin eventos activos.</p>
         ) : (

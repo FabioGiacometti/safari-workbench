@@ -3,7 +3,7 @@ import { authClient } from './LoginForm.jsx'
 import VenueCandidates from './VenueCandidates.jsx'
 import VenueCatalog from './VenueCatalog.jsx'
 import VenueDiscrepancies from './VenueDiscrepancies.jsx'
-import EventCreateForm from './EventCreateForm.jsx'
+import EventCatalog from './EventCatalog.jsx'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
 import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
@@ -1052,6 +1052,8 @@ export default function App({ session, onSignOut }) {
   const initialNav = parseHash(typeof window !== 'undefined' ? window.location.hash : '')
   const [activeSection, setActiveSectionState]     = useState(initialNav.section)
   const [rulesDeepLinkId, setRulesDeepLinkId]       = useState(initialNav.ruleId)
+  const [eventCatalogState, setEventCatalogState]   = useState(initialNav.eventCatalog)
+  const [eventCatalogVenueLabel, setEventCatalogVenueLabel] = useState(null)
   const [collapsed, setCollapsed]                   = useState(false)
   const [conflicts, setConflicts]                   = useState([])
   const [selected, setSelected]                     = useState(null)
@@ -1290,16 +1292,34 @@ export default function App({ session, onSignOut }) {
   }, [navigate])
 
   // Navigate to a section, optionally carrying a rule id (only meaningful
-  // for 'reglas'). Pushes a new history entry via the URL hash so browser
+  // for 'reglas') or Event-catalog filter state (only meaningful for
+  // 'crear-evento'). Pushes a new history entry via the URL hash so browser
   // back/forward move between sections, and a refresh restores the section.
-  const goToSection = useCallback((sectionId, ruleId = null) => {
+  const goToSection = useCallback((sectionId, ruleId = null, eventCatalog = null) => {
     const resolved = resolveSection(sectionId)
     setActiveSectionState(resolved)
     if (resolved === 'reglas') setRulesDeepLinkId(ruleId)
-    const hash = buildHash(resolved, ruleId)
+    if (resolved === 'crear-evento' && eventCatalog) setEventCatalogState(eventCatalog)
+    const hash = buildHash(resolved, ruleId, eventCatalog)
     if (window.location.hash !== hash) {
       window.location.hash = hash
     }
+  }, [])
+
+  // Update Event-catalog filter/selection state without leaving the section —
+  // used by EventCatalog for filter changes, pagination-adjacent state, and
+  // event selection. Merges into the existing eventCatalog state (partial
+  // patch) so callers only pass the keys that changed, then pushes the
+  // resulting full state to the URL so refresh/back-forward restore it.
+  const updateEventCatalog = useCallback((patch) => {
+    setEventCatalogState(prev => {
+      const next = { ...prev, ...patch }
+      const hash = buildHash('crear-evento', null, next)
+      if (window.location.hash !== hash) {
+        window.location.hash = hash
+      }
+      return next
+    })
   }, [])
 
   // Keep state in sync with back/forward navigation and any direct hash edits.
@@ -1308,6 +1328,7 @@ export default function App({ session, onSignOut }) {
       const parsed = parseHash(window.location.hash)
       setActiveSectionState(parsed.section)
       if (parsed.section === 'reglas') setRulesDeepLinkId(parsed.ruleId)
+      if (parsed.section === 'crear-evento') setEventCatalogState(parsed.eventCatalog)
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
@@ -1317,12 +1338,29 @@ export default function App({ session, onSignOut }) {
   // loaded with no hash at all (first-ever visit), so refresh/back-forward
   // behave consistently from the very first navigation onward.
   useEffect(() => {
-    const expected = buildHash(activeSection, activeSection === 'reglas' ? rulesDeepLinkId : null)
+    const expected = buildHash(
+      activeSection,
+      activeSection === 'reglas' ? rulesDeepLinkId : null,
+      activeSection === 'crear-evento' ? eventCatalogState : null,
+    )
     if (!window.location.hash) {
       window.history.replaceState(null, '', expected)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Resolve the venue filter's display name for the Event catalog toolbar
+  // chip, whenever the venue filter changes. Best-effort — a failed lookup
+  // just falls back to showing no label (the id is still applied server-side).
+  useEffect(() => {
+    const venueId = eventCatalogState.venue
+    if (!venueId) { setEventCatalogVenueLabel(null); return }
+    let cancelled = false
+    apiFetch(`venues/${venueId}`)
+      .then(r => { if (!cancelled) setEventCatalogVenueLabel(r.venue?.canonical_name ?? venueId) })
+      .catch(() => { if (!cancelled) setEventCatalogVenueLabel(venueId) })
+    return () => { cancelled = true }
+  }, [eventCatalogState.venue])
 
   const shellProps = {
     activeSection,
@@ -1368,9 +1406,11 @@ export default function App({ session, onSignOut }) {
           <RulesScreen key={rulesDeepLinkId ?? 'no-deep-link'} apiFetch={apiFetch} initialRuleId={rulesDeepLinkId} />
         )}
         {activeSection === 'crear-evento'    && (
-          <div className="max-w-xl mx-auto h-full overflow-y-auto">
-            <EventCreateForm />
-          </div>
+          <EventCatalog
+            filters={eventCatalogState}
+            onFiltersChange={updateEventCatalog}
+            venueLabel={eventCatalogVenueLabel}
+          />
         )}
       </AppShell>
     )

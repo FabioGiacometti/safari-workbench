@@ -2,6 +2,14 @@ import { useState, useEffect, useRef } from 'react'
 import { authClient } from './LoginForm.jsx'
 
 // No supabase import — all privileged operations go through /api/admin/*
+//
+// NOTE (Loop 2 — Unified Event Catalog): this file's list/detail UI has been
+// superseded by src/EventCatalog.jsx, which is what App.jsx now renders for
+// the 'crear-evento' section. This file still owns and exports the pieces
+// EventCatalog.jsx reuses for manual-event authoring: adminFetch, VenuePicker,
+// statusBadge, and CreateForm. The default export (the old standalone
+// list/detail/create shell) is kept only so this file still has a valid
+// default export; nothing imports it anymore.
 
 const CATEGORIES  = ['concert', 'festival', 'show', 'exhibit', 'sport']
 const CURRENCIES  = ['ARS', 'USD', 'EUR', 'BRL']
@@ -32,7 +40,7 @@ const AR_TIMEZONES = [
 
 // ─── API client ──────────────────────────────────────────────────────────────
 
-async function adminFetch(path, options = {}) {
+export async function adminFetch(path, options = {}) {
   const { data: { session } } = await authClient.auth.getSession()
   const token = session?.access_token
   if (!token) throw new Error('No session — please sign in again')
@@ -51,7 +59,7 @@ async function adminFetch(path, options = {}) {
 
 // ─── VenuePicker ─────────────────────────────────────────────────────────────
 
-function VenuePicker({ value, onChange }) {
+export function VenuePicker({ value, onChange }) {
   const [query, setQuery]     = useState('')
   const [results, setResults] = useState([])
   const [loading, setLoading] = useState(false)
@@ -128,7 +136,7 @@ function VenuePicker({ value, onChange }) {
 
 // ─── EventList ───────────────────────────────────────────────────────────────
 
-function statusBadge(status) {
+export function statusBadge(status) {
   if (status === 'draft')     return 'bg-yellow-100 text-yellow-800'
   if (status === 'published') return 'bg-green-100 text-green-800'
   if (status === 'cancelled') return 'bg-gray-100 text-gray-500'
@@ -174,8 +182,12 @@ function EventList({ onSelect, refreshKey }) {
 }
 
 // ─── EventDetail ─────────────────────────────────────────────────────────────
+// Manual-event detail + actions (edit draft / publish / cancel / audit trail).
+// Exported so EventCatalog.jsx can render it unchanged for manual rows —
+// preserves the existing manual-event workflow exactly as-is (Loop 2 must not
+// broaden or alter these behaviors).
 
-function EventDetail({ eventSummary, onBack, onRefresh }) {
+export function EventDetail({ eventSummary, onBack, onRefresh }) {
   const [event, setEvent]           = useState(null)
   const [audit, setAudit]           = useState([])
   const [loading, setLoading]       = useState(true)
@@ -336,7 +348,7 @@ const EMPTY = {
   price_min: '', currency: 'ARS', ticket_url: '',
 }
 
-function CreateForm({ onCreated }) {
+export function CreateForm({ onCreated }) {
   const [form, setForm]     = useState(EMPTY)
   const [venue, setVenue]   = useState(null)
   const [errors, setErrors] = useState({})
