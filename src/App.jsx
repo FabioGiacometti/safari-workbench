@@ -7,6 +7,9 @@ import EventCreateForm from './EventCreateForm.jsx'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
 import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
+import Sidebar from './Sidebar.jsx'
+import Dashboard from './Dashboard.jsx'
+import { parseHash, buildHash, resolveSection } from './nav-config.js'
 import {
   isActionable,
   isNonActionable,
@@ -1042,8 +1045,14 @@ function ClusterDetail({ cluster, events, eventsLoading, geoEntities, ruleHistor
 // ---------------------------------------------------------------------------
 
 export default function App({ session, onSignOut }) {
-  const [activeSection, setActiveSection]           = useState('conflicts')
-  const [rulesDeepLinkId, setRulesDeepLinkId]       = useState(null)
+  // Navigation state is seeded from the URL hash on first render so a
+  // refresh (or a pasted/bookmarked link) restores the same section — see
+  // src/nav-config.js for the parse/serialize contract. Invalid or missing
+  // hashes resolve to the Dashboard.
+  const initialNav = parseHash(typeof window !== 'undefined' ? window.location.hash : '')
+  const [activeSection, setActiveSectionState]     = useState(initialNav.section)
+  const [rulesDeepLinkId, setRulesDeepLinkId]       = useState(initialNav.ruleId)
+  const [collapsed, setCollapsed]                   = useState(false)
   const [conflicts, setConflicts]                   = useState([])
   const [selected, setSelected]                     = useState(null)
   const [sampleEvents, setSampleEvents]             = useState([])
@@ -1280,66 +1289,96 @@ export default function App({ session, onSignOut }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [navigate])
 
+  // Navigate to a section, optionally carrying a rule id (only meaningful
+  // for 'reglas'). Pushes a new history entry via the URL hash so browser
+  // back/forward move between sections, and a refresh restores the section.
+  const goToSection = useCallback((sectionId, ruleId = null) => {
+    const resolved = resolveSection(sectionId)
+    setActiveSectionState(resolved)
+    if (resolved === 'reglas') setRulesDeepLinkId(ruleId)
+    const hash = buildHash(resolved, ruleId)
+    if (window.location.hash !== hash) {
+      window.location.hash = hash
+    }
+  }, [])
+
+  // Keep state in sync with back/forward navigation and any direct hash edits.
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash(window.location.hash)
+      setActiveSectionState(parsed.section)
+      if (parsed.section === 'reglas') setRulesDeepLinkId(parsed.ruleId)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  // Ensure the address bar reflects the initial section even if the page was
+  // loaded with no hash at all (first-ever visit), so refresh/back-forward
+  // behave consistently from the very first navigation onward.
+  useEffect(() => {
+    const expected = buildHash(activeSection, activeSection === 'reglas' ? rulesDeepLinkId : null)
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', expected)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const shellProps = {
+    activeSection,
+    onNavigate: (id) => goToSection(id),
+    session,
+    onSignOut,
+    collapsed,
+    onToggleCollapsed: () => setCollapsed(v => !v),
+  }
+
   if (loading) return (
-    <div className="h-screen flex items-center justify-center text-gray-400 text-sm">
-      loading conflicts…
-    </div>
+    <AppShell {...shellProps}>
+      <div className="h-full flex items-center justify-center text-gray-400 text-sm">
+        loading conflicts…
+      </div>
+    </AppShell>
   )
 
   if (error) return (
-    <div className="h-screen flex items-center justify-center text-red-600 text-sm">
-      error: {error}
-    </div>
+    <AppShell {...shellProps}>
+      <div className="h-full flex items-center justify-center text-red-600 text-sm">
+        error: {error}
+      </div>
+    </AppShell>
   )
 
-  // Non-conflicts sections render full-height without the conflict layout
+  // Non-conflicts sections render full-height within the shared shell
+  if (activeSection === 'dashboard') {
+    return (
+      <AppShell {...shellProps}>
+        <Dashboard apiFetch={apiFetch} onNavigate={goToSection} />
+      </AppShell>
+    )
+  }
+
   if (activeSection === 'venues' || activeSection === 'venues-catalog' || activeSection === 'discrepancies' || activeSection === 'crear-evento' || activeSection === 'reglas') {
     return (
-      <div className="h-screen flex flex-col overflow-hidden text-sm">
-        <div className="flex gap-1 px-3 py-2 border-b border-gray-200 bg-white flex-shrink-0">
-          <TabButton label="Conflictos"       active={false}                                   onClick={() => setActiveSection('conflicts')} />
-          <TabButton label="Venue Candidates" active={activeSection === 'venues'}              onClick={() => setActiveSection('venues')} />
-          <TabButton label="Venues"           active={activeSection === 'venues-catalog'}      onClick={() => setActiveSection('venues-catalog')} />
-          <TabButton label="Discrepancias"    active={activeSection === 'discrepancies'}       onClick={() => setActiveSection('discrepancies')} />
-          <TabButton label="Crear Evento"     active={activeSection === 'crear-evento'}        onClick={() => setActiveSection('crear-evento')} />
-          <TabButton label="Reglas"           active={activeSection === 'reglas'}              onClick={() => setActiveSection('reglas')} />
-          <div className="ml-auto flex items-center gap-2">
-            {session?.user?.email && <span className="text-xs text-gray-400">{session.user.email}</span>}
-            {onSignOut && <button onClick={onSignOut} className="text-xs text-gray-400 hover:text-gray-700">Sign out</button>}
+      <AppShell {...shellProps}>
+        {activeSection === 'venues'          && <VenueCandidates />}
+        {activeSection === 'venues-catalog'  && <VenueCatalog />}
+        {activeSection === 'discrepancies'   && <VenueDiscrepancies />}
+        {activeSection === 'reglas'          && (
+          <RulesScreen key={rulesDeepLinkId ?? 'no-deep-link'} apiFetch={apiFetch} initialRuleId={rulesDeepLinkId} />
+        )}
+        {activeSection === 'crear-evento'    && (
+          <div className="max-w-xl mx-auto h-full overflow-y-auto">
+            <EventCreateForm />
           </div>
-        </div>
-        <div className="flex-1 overflow-hidden">
-          {activeSection === 'venues'          && <VenueCandidates />}
-          {activeSection === 'venues-catalog'  && <VenueCatalog />}
-          {activeSection === 'discrepancies'   && <VenueDiscrepancies />}
-          {activeSection === 'reglas'          && <RulesScreen apiFetch={apiFetch} initialRuleId={rulesDeepLinkId} />}
-          {activeSection === 'crear-evento'    && (
-            <div className="max-w-xl mx-auto h-full overflow-y-auto">
-              <EventCreateForm />
-            </div>
-          )}
-        </div>
-      </div>
+        )}
+      </AppShell>
     )
   }
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden text-sm">
-      {/* TOP: section tabs */}
-      <div className="flex gap-1 px-3 py-2 border-b border-gray-200 bg-white flex-shrink-0">
-        <TabButton label="Conflictos"       active={true}  onClick={() => setActiveSection('conflicts')} />
-        <TabButton label="Venue Candidates" active={false} onClick={() => setActiveSection('venues')} />
-        <TabButton label="Venues"           active={false} onClick={() => setActiveSection('venues-catalog')} />
-        <TabButton label="Discrepancias"    active={false} onClick={() => setActiveSection('discrepancies')} />
-        <TabButton label="Crear Evento"     active={false} onClick={() => setActiveSection('crear-evento')} />
-        <TabButton label="Reglas"           active={false} onClick={() => setActiveSection('reglas')} />
-        <div className="ml-auto flex items-center gap-2">
-          {session?.user?.email && <span className="text-xs text-gray-400">{session.user.email}</span>}
-          {onSignOut && <button onClick={onSignOut} className="text-xs text-gray-400 hover:text-gray-700">Sign out</button>}
-        </div>
-      </div>
-
-      <div className="flex-1 flex overflow-hidden">
+    <AppShell {...shellProps}>
+      <div className="flex-1 flex overflow-hidden h-full">
 
       {/* LEFT: conflict list */}
       <div className="w-72 flex flex-col border-r border-gray-200 overflow-hidden flex-shrink-0 bg-white">
@@ -1522,10 +1561,7 @@ export default function App({ session, onSignOut }) {
               onAction={handleAction}
               apiFetchFn={apiFetch}
               onRefreshRuleHistory={() => loadRuleHistory(selected.id)}
-              onNavigateToRule={(ruleId) => {
-                setRulesDeepLinkId(ruleId)
-                setActiveSection('reglas')
-              }}
+              onNavigateToRule={(ruleId) => goToSection('reglas', ruleId)}
             />
           : (
             <div className="h-full flex items-center justify-center text-gray-400 text-sm">
@@ -1536,22 +1572,32 @@ export default function App({ session, onSignOut }) {
       </div>
 
       </div>  {/* flex-1 flex overflow-hidden */}
+    </AppShell>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// AppShell — persistent sidebar + content area. Hosts every section's
+// content (full-panel screens and the two-panel Conflict Queue alike)
+// without forcing a shared internal layout — each section still controls
+// its own content-area composition.
+// ---------------------------------------------------------------------------
+
+function AppShell({ activeSection, onNavigate, session, onSignOut, collapsed, onToggleCollapsed, children }) {
+  return (
+    <div className="h-screen flex overflow-hidden text-sm">
+      <Sidebar
+        activeSection={activeSection}
+        onNavigate={onNavigate}
+        session={session}
+        onSignOut={onSignOut}
+        collapsed={collapsed}
+        onToggleCollapsed={onToggleCollapsed}
+      />
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {children}
+      </div>
     </div>
   )
 }
 
-function TabButton({ label, active, onClick }) {
-  return (
-    <button
-      onClick={onClick}
-      className={[
-        'px-3 py-1 text-xs rounded',
-        active
-          ? 'bg-gray-900 text-white'
-          : 'text-gray-600 hover:bg-gray-100',
-      ].join(' ')}
-    >
-      {label}
-    </button>
-  )
-}
