@@ -127,6 +127,9 @@ const LIST_COLUMNS = [
 
 const MAX_LIST_LIMIT     = 200
 const DEFAULT_LIST_LIMIT = 50
+// Same pattern as venues.js's UUID_RE — kept local rather than shared since
+// the two handlers don't otherwise import from each other.
+const UUID_RE            = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VALID_ORIGIN       = ['all', 'manual', 'provider']
 const VALID_TEMPORAL     = ['all', 'upcoming', 'past']
 const VALID_SORT         = ['date_asc', 'date_desc']
@@ -178,6 +181,13 @@ export function parseListQuery(q) {
   const provider = (q.provider ?? '').trim().slice(0, MAX_PROVIDER_LEN)
   const city     = (q.city ?? '').trim().slice(0, MAX_CITY_LEN)
   const venueId  = (q.venue_id ?? '').trim()
+
+  // A malformed venue_id reaches Postgres as a raw filter value and fails
+  // with a generic 500 ("invalid input syntax for type uuid") rather than a
+  // clear client error — validate the shape here, before any DB round trip,
+  // mirroring the UUID_RE check venues.js already applies to its own
+  // venue-id-bearing routes.
+  if (venueId && !UUID_RE.test(venueId)) return { error: 'invalid_venue_id' }
 
   // Unlike origin/temporal/sort, an invalid/unrecognized status value is not
   // silently coerced to a default — it is dropped (filter not applied) so an

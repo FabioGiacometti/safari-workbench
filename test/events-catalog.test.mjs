@@ -146,7 +146,22 @@ describe('parseListQuery: search and string filters', () => {
   })
 
   test('venue_id passes through trimmed', () => {
-    assert.equal(parseListQuery({ venue_id: ' abc-123 ' }).venueId, 'abc-123')
+    assert.equal(parseListQuery({ venue_id: ' 616c57d9-c590-4f36-a562-312ecd539f74 ' }).venueId, '616c57d9-c590-4f36-a562-312ecd539f74')
+  })
+
+  // Regression test — integration-closure verification found that a
+  // malformed venue_id reached Postgres as a raw filter value and failed
+  // with a generic 500 ("invalid input syntax for type uuid") instead of a
+  // clear client error. parseListQuery now validates the shape up front,
+  // mirroring the UUID_RE check venues.js already applies to its own
+  // venue-id-bearing routes.
+  test('malformed venue_id is rejected before any DB round trip', () => {
+    assert.deepEqual(parseListQuery({ venue_id: 'not-a-real-uuid' }), { error: 'invalid_venue_id' })
+  })
+
+  test('empty venue_id is not treated as malformed (filter simply not applied)', () => {
+    assert.equal(parseListQuery({ venue_id: '' }).venueId, '')
+    assert.equal(parseListQuery({}).venueId, '')
   })
 
   test('status is validated against the enum, not merely trimmed', () => {
