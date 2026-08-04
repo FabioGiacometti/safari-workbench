@@ -509,7 +509,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   // facet-relevant scope changes (see FACET_SCOPE_KEYS) — NOT on every page/
   // sort/provider/status click, since the provider facet is an O(distinct
   // count) skip-scan that's cheap once but wasteful to repeat per keystroke.
-  const facetScopeKey = FACET_SCOPE_KEYS.map(k => filters[k] ?? '').join(' ')
+  const facetScopeKey = FACET_SCOPE_KEYS.map(k => filters[k] ?? '').join('\u0000')
   const loadFacets = useCallback(() => {
     setFacetsLoading(true)
     const params = new URLSearchParams()
