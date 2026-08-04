@@ -11,6 +11,7 @@ const ALLOWED_CREATE_FIELDS = [
   'description', 'image_url',
   'price_min', 'price_max', 'currency',
   'ticket_url', 'category',
+  'source_url', 'extraction_meta',
 ]
 const ALLOWED_UPDATE_FIELDS = [
   'title', 'year', 'month', 'day',
@@ -19,6 +20,7 @@ const ALLOWED_UPDATE_FIELDS = [
   'description', 'image_url',
   'price_min', 'price_max', 'currency',
   'ticket_url', 'category',
+  'source_url', 'extraction_meta',
 ]
 
 // ─── helpers ────────────────────────────────────────────────────────────────
