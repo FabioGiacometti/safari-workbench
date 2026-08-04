@@ -4,7 +4,7 @@ import { unauthorized, forbidden } from './errors.js'
 // Operators who may access privileged API routes.
 // Adding an operator requires a code change and redeploy.
 // This list is server-only — never exposed to the browser.
-const OPERATOR_EMAILS = ['fabiog.inbox@gmail.com']
+const OPERATOR_EMAILS = ['fabiog.inbox@gmail.com', 'ch3.5afar1+1@gmail.com']
 
 /**
  * Validates the Bearer token in the Authorization header against the Supabase
