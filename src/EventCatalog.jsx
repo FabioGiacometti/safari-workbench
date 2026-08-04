@@ -4,6 +4,13 @@ import { adminFetch, VenuePicker, statusBadge, EventDetail, CreateForm } from '.
 // ---------------------------------------------------------------------------
 // EventCatalog — Loop 2: Unified Event Catalog (read-only for provider
 // events; preserves the existing manual-event authoring workflow unchanged).
+// Hardened in Loop 2.1 — see reports/workbench-events-catalog-loop-2-1-*.md:
+//   1. Provider dropdown now sourced from the backend facets endpoint
+//      (complete, not limited to loaded pages).
+//   2. provider/status/sort now persist in the URL (were local-only state).
+//   3. Manual-vs-provider classification now uses explicit origin
+//      (event.is_manual / event.provider === 'manual'), never the id prefix.
+//   4. Status filter added (draft/published/cancelled/none).
 //
 // Replaces the old EventCreateForm root (manual-only list/detail) as the
 // 'crear-evento' section's content. Shows manual AND provider events in one
@@ -15,7 +22,9 @@ import { adminFetch, VenuePicker, statusBadge, EventDetail, CreateForm } from '.
 // via nav-config.js's buildHash/parseHash 'crear-evento' contract — this
 // component is controlled: it receives `filters` + `onFiltersChange` rather
 // than owning its own source of truth for anything that must survive a
-// refresh or browser back/forward.
+// refresh or browser back/forward. `filters` now includes provider/status/
+// sort alongside the Loop 2 fields (venue/origin/search/event/temporal/
+// date_from/date_to) — see nav-config.js's EVENT_CATALOG_PARAM_DEFAULTS.
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 25
@@ -37,9 +46,24 @@ const SORT_OPTIONS = [
   { value: 'date_desc', label: 'Fecha ↓' },
 ]
 
+// Status options are NOT discovered dynamically the way providers are — the
+// full editorial-status vocabulary is small, fixed, and already known (it's
+// the manual-event lifecycle plus one explicit "no editorial status" bucket
+// for provider rows — see events.js VALID_STATUS_VALUES, the single source
+// of truth this list mirrors). 'none' is the documented wire value for
+// "status IS NULL" — see Correction 4 in the Loop 2.1 report for why an
+// empty string was rejected (ambiguous with "no filter applied").
+const STATUS_OPTIONS = [
+  { value: 'draft',     label: 'Borrador' },
+  { value: 'published', label: 'Publicado' },
+  { value: 'cancelled', label: 'Cancelado' },
+  { value: 'none',      label: 'Sin estado editorial' },
+]
+
 // Display-label prettification only — never a source of truth for which
-// providers exist (that's derived from the data itself, see `providersSeen`
-// below, following the same pattern as VenueDiscrepancies.jsx).
+// providers exist (that's now the backend facets endpoint's job — see
+// fetchFacets below — following the same "don't hardcode existence, only
+// labels" principle VenueDiscrepancies.jsx already established).
 const PROVIDER_LABELS = {
   manual: 'Manual',
   alpogo: 'Alpogo',
@@ -54,8 +78,24 @@ function providerLabel(p) {
   return PROVIDER_LABELS[p] ?? p
 }
 
-function isManualId(id) {
-  return typeof id === 'string' && id.startsWith('manual-')
+function statusLabel(s) {
+  return STATUS_OPTIONS.find(o => o.value === s)?.label ?? s
+}
+
+// ─── Explicit origin/authority classification (Loop 2.1 correction) ───────
+//
+// Mirrors events.js's isManualEvent() — the UI must use the same rule the
+// backend uses, never re-derive it independently. Priority: (1) is_manual if
+// the backend already computed it (both list() and get() always set this
+// now); (2) provider === 'manual' as a fallback if only a raw row somehow
+// lacks is_manual; (3) fails CLOSED to false (read-only) if neither field is
+// present — a missing/unknown origin is never treated as editable. The event
+// id is NEVER consulted here.
+function isManualEvent(event) {
+  if (!event) return false
+  if (typeof event.is_manual === 'boolean') return event.is_manual
+  if (typeof event.provider === 'string') return event.provider === 'manual'
+  return false
 }
 
 function fmtDate(y, m, d) {
@@ -72,13 +112,13 @@ function dataQualityWarnings(e) {
   if (!e.ticket_url) warnings.push('Sin link de tickets')
   if (!e.city) warnings.push('Sin ciudad')
   if (!e.year || !e.month || !e.day) warnings.push('Fecha incompleta')
-  if (isManualId(e.id) && !e.source_url) warnings.push('Sin URL de origen')
+  if (isManualEvent(e) && !e.source_url) warnings.push('Sin URL de origen')
   return warnings
 }
 
 // ─── Filter toolbar ─────────────────────────────────────────────────────────
 
-function Toolbar({ filters, onChange, providersSeen, venueLabel, onClearVenue }) {
+function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoading, venueLabel, onClearVenue }) {
   const [searchDraft, setSearchDraft] = useState(filters.search)
   const debounceRef = useRef(null)
 
@@ -88,6 +128,18 @@ function Toolbar({ filters, onChange, providersSeen, venueLabel, onClearVenue })
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => onChange({ search: value }), 300)
   }
+
+  // The currently-selected provider/status must always remain a valid
+  // <option>, even if the facets endpoint hasn't returned it yet (e.g. right
+  // after a URL-restored deep link, before the facets fetch resolves) or if
+  // its count has since dropped to zero under the current scope — otherwise
+  // the <select> would silently reset to a different option.
+  const providerOptions = filters.provider && !providerFacets.some(f => f.value === filters.provider)
+    ? [{ value: filters.provider, count: null }, ...providerFacets]
+    : providerFacets
+  const statusOptions = filters.status && !statusFacets.some(f => f.value === filters.status)
+    ? [{ value: filters.status, count: null }, ...statusFacets]
+    : statusFacets
 
   return (
     <div className="border-b border-gray-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2 flex-shrink-0">
@@ -101,7 +153,13 @@ function Toolbar({ filters, onChange, providersSeen, venueLabel, onClearVenue })
 
       <select
         value={filters.origin}
-        onChange={e => onChange({ origin: e.target.value })}
+        onChange={e => {
+          const nextOrigin = e.target.value
+          // Switching to 'manual' makes any selected provider meaningless
+          // (manual rows have no provider facet) — clear it in the same URL
+          // update rather than leaving a stale, backend-rejected combination.
+          onChange(nextOrigin === 'manual' ? { origin: nextOrigin, provider: null } : { origin: nextOrigin })
+        }}
         className="text-xs border border-gray-300 rounded px-2 py-1.5"
         title="Origen: manual vs. proveedor"
       >
@@ -113,11 +171,27 @@ function Toolbar({ filters, onChange, providersSeen, venueLabel, onClearVenue })
         onChange={e => onChange({ provider: e.target.value || null })}
         disabled={filters.origin === 'manual'}
         className="text-xs border border-gray-300 rounded px-2 py-1.5 disabled:opacity-40 disabled:bg-gray-50"
-        title="Proveedor específico"
+        title="Proveedor específico — lista completa desde el backend, no solo lo cargado en pantalla"
       >
-        <option value="">Todos los proveedores</option>
-        {providersSeen.filter(p => p !== 'manual').map(p => (
-          <option key={p} value={p}>{providerLabel(p)}</option>
+        <option value="">{facetsLoading ? 'Cargando proveedores…' : 'Todos los proveedores'}</option>
+        {providerOptions.filter(f => f.value !== 'manual').map(f => (
+          <option key={f.value} value={f.value}>
+            {providerLabel(f.value)}{f.count != null ? ` (${f.count})` : ''}
+          </option>
+        ))}
+      </select>
+
+      <select
+        value={filters.status ?? ''}
+        onChange={e => onChange({ status: e.target.value || null })}
+        className="text-xs border border-gray-300 rounded px-2 py-1.5"
+        title="Estado editorial"
+      >
+        <option value="">{facetsLoading ? 'Cargando estados…' : 'Todos los estados'}</option>
+        {statusOptions.map(f => (
+          <option key={f.value} value={f.value}>
+            {statusLabel(f.value)}{f.count != null ? ` (${f.count})` : ''}
+          </option>
         ))}
       </select>
 
@@ -170,6 +244,7 @@ function ActiveFilterChips({ filters, venueLabel }) {
   if (filters.search)   chips.push(`título: "${filters.search}"`)
   if (filters.origin !== 'all') chips.push(`origen: ${ORIGIN_OPTIONS.find(o => o.value === filters.origin)?.label}`)
   if (filters.provider) chips.push(`proveedor: ${providerLabel(filters.provider)}`)
+  if (filters.status)   chips.push(`estado: ${statusLabel(filters.status)}`)
   if (filters.temporal !== 'upcoming') chips.push(TEMPORAL_OPTIONS.find(o => o.value === filters.temporal)?.label)
   if (filters.date_from) chips.push(`desde ${filters.date_from}`)
   if (filters.date_to)   chips.push(`hasta ${filters.date_to}`)
@@ -189,7 +264,7 @@ function ActiveFilterChips({ filters, venueLabel }) {
 // ─── Event list row ─────────────────────────────────────────────────────────
 
 function EventRow({ event, onSelect, selected }) {
-  const manual = isManualId(event.id)
+  const manual = isManualEvent(event)
   const warnings = dataQualityWarnings(event)
   const hasImage = event.media && Array.isArray(event.media) && event.media.length > 0
 
@@ -202,6 +277,12 @@ function EventRow({ event, onSelect, selected }) {
         <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${manual ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'}`}>
           {manual ? 'Manual' : providerLabel(event.provider)}
         </span>
+        {/* Status badge only for manual events, which have a real editorial
+            status. Provider events never show a status badge here — their
+            status column is always null, and labeling that as "draft" (or
+            any editorial state) would misrepresent an event the pipeline
+            fully owns as if it were in an editorial workflow it never
+            entered. */}
         {manual && (
           <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusBadge(event.status)}`}>
             {event.status ?? 'draft'}
@@ -350,7 +431,7 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
   )
   if (!event) return null
 
-  if (isManualId(event.id)) {
+  if (isManualEvent(event)) {
     return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} />
   }
   return <ProviderEventDetail event={event} onBack={onBack} />
@@ -359,35 +440,49 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
 // ─── Root: EventCatalog ──────────────────────────────────────────────────────
 //
 // `filters` shape matches nav-config.js's eventCatalog contract:
-//   { venue, origin, search, event, temporal, date_from, date_to }
-// plus locally-owned (non-URL) `provider` and `sort`, which are intentionally
-// NOT part of the URL contract per the task's "avoid placing every transient
-// UI state in the URL" guidance — provider narrows within an origin and sort
-// is a display preference, neither is essential for a bookmarkable/shareable
-// link the way venue/origin/search/date/selection are.
+//   { venue, origin, provider, status, search, event, temporal, date_from,
+//     date_to, sort }
+// ALL of these are URL-persisted (Loop 2.1 correction — provider/status/sort
+// used to be local component state and were lost on refresh; they are now
+// exactly as durable as venue/origin/search always were).
+
+// Params that scope the facets query — a facets re-fetch is only needed when
+// one of THESE changes, not on every page/sort/provider/status change (which
+// would otherwise re-run the ~7-probe provider skip-scan on every click).
+const FACET_SCOPE_KEYS = ['origin', 'venue', 'search', 'temporal', 'date_from', 'date_to']
 
 export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
-  const [provider, setProvider] = useState(null)
-  const [sort, setSort]         = useState('date_asc')
   const [page, setPage]         = useState(0)
   const [events, setEvents]     = useState([])
   const [total, setTotal]       = useState(null)
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState(null)
-  const [providersSeen, setProvidersSeen] = useState([])
+  const [providerFacets, setProviderFacets] = useState([])
+  const [statusFacets, setStatusFacets]     = useState([])
+  const [facetsLoading, setFacetsLoading]   = useState(true)
   const [creating, setCreating] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
 
   const selectedId = filters.event
+  const provider = filters.provider ?? null
+  const status   = filters.status ?? null
+  const sort     = filters.sort ?? 'date_asc'
 
   // Reset to page 0 whenever a filter that changes the result set changes.
-  useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, sort])
+  useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, sort])
 
   const load = useCallback(() => {
     setLoading(true); setError(null)
     const params = new URLSearchParams()
     if (filters.origin && filters.origin !== 'all') params.set('origin', filters.origin)
-    if (provider) params.set('provider', provider)
+    // The backend rejects provider+origin=manual as an invalid combination
+    // (a specific provider can never match manually-authored rows). A stale
+    // URL (manual edit, old bookmark, or a race between changing origin and
+    // clearing provider) must not surface that as a hard error — silently
+    // drop the now-irrelevant provider filter instead, matching what the
+    // toolbar's disabled provider <select> already implies visually.
+    if (provider && filters.origin !== 'manual') params.set('provider', provider)
+    if (status) params.set('status', status)
     if (filters.search) params.set('search', filters.search)
     if (filters.venue) params.set('venue_id', filters.venue)
     if (filters.temporal) params.set('temporal', filters.temporal)
@@ -405,20 +500,38 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
       })
       .catch(err => setError(err.message))
       .finally(() => setLoading(false))
-  }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, sort, page, refreshKey])
+  }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, sort, page, refreshKey])
 
   useEffect(() => { load() }, [load])
 
-  // Derive the set of providers seen so far (from currently-loaded rows) for
-  // the provider dropdown — same dynamic-derivation pattern used in
-  // VenueDiscrepancies.jsx, never a hardcoded list.
-  useEffect(() => {
-    setProvidersSeen(prev => {
-      const merged = new Set(prev)
-      for (const e of events) if (e.provider) merged.add(e.provider)
-      return [...merged].sort()
-    })
-  }, [events])
+  // Facets: fetched from the dedicated backend endpoint (complete, exact —
+  // never derived from loaded rows), and only re-fetched when the
+  // facet-relevant scope changes (see FACET_SCOPE_KEYS) — NOT on every page/
+  // sort/provider/status click, since the provider facet is an O(distinct
+  // count) skip-scan that's cheap once but wasteful to repeat per keystroke.
+  const facetScopeKey = FACET_SCOPE_KEYS.map(k => filters[k] ?? '').join(' ')
+  const loadFacets = useCallback(() => {
+    setFacetsLoading(true)
+    const params = new URLSearchParams()
+    if (filters.origin && filters.origin !== 'all') params.set('origin', filters.origin)
+    if (filters.search) params.set('search', filters.search)
+    if (filters.venue) params.set('venue_id', filters.venue)
+    if (filters.temporal) params.set('temporal', filters.temporal)
+    if (filters.date_from) params.set('date_from', filters.date_from)
+    if (filters.date_to) params.set('date_to', filters.date_to)
+
+    adminFetch(`/events/facets?${params.toString()}`)
+      .then(r => {
+        if (!r.ok) return
+        setProviderFacets(r.facets?.providers ?? [])
+        setStatusFacets(r.facets?.statuses ?? [])
+      })
+      .catch(() => { /* facets are an enhancement, not critical — fail silently */ })
+      .finally(() => setFacetsLoading(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facetScopeKey, refreshKey])
+
+  useEffect(() => { loadFacets() }, [loadFacets])
 
   function updateFilters(patch) {
     onFiltersChange(patch)
@@ -471,28 +584,41 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
       </div>
 
       <Toolbar
-        filters={{ ...filters, provider, sort }}
-        onChange={patch => {
-          if ('provider' in patch) { setProvider(patch.provider); return }
-          if ('sort' in patch)     { setSort(patch.sort); return }
-          updateFilters(patch)
-        }}
-        providersSeen={providersSeen}
+        filters={{ ...filters, provider, status, sort }}
+        onChange={patch => updateFilters(patch)}
+        providerFacets={providerFacets}
+        statusFacets={statusFacets}
+        facetsLoading={facetsLoading}
         venueLabel={venueLabel}
         onClearVenue={() => updateFilters({ venue: null })}
       />
-      <ActiveFilterChips filters={{ ...filters, provider }} venueLabel={venueLabel} />
+      <ActiveFilterChips filters={{ ...filters, provider, status }} venueLabel={venueLabel} />
 
       <div className="flex-1 overflow-y-auto">
         {loading && <p className="text-xs text-gray-400 p-4">Cargando eventos…</p>}
         {!loading && error && (
-          <p className="text-xs text-red-500 p-4">Error al cargar eventos: {error}</p>
+          <p className="text-xs text-red-500 p-4">
+            {/no session/i.test(error)
+              ? 'Sesión expirada — volvé a iniciar sesión.'
+              : `Error al cargar eventos: ${error}`}
+          </p>
         )}
         {!loading && !error && events.length === 0 && (
           <p className="text-xs text-gray-400 p-4">
-            {filters.search || filters.origin !== 'all' || provider || filters.venue || filters.date_from || filters.date_to
-              ? 'Ningún evento coincide con los filtros actuales.'
-              : 'No hay eventos.'}
+            {(() => {
+              const activeFilters = []
+              if (provider) activeFilters.push(`proveedor "${providerLabel(provider)}"`)
+              if (status)   activeFilters.push(`estado "${statusLabel(status)}"`)
+              if (filters.search) activeFilters.push(`título "${filters.search}"`)
+              if (filters.venue)  activeFilters.push('el venue seleccionado')
+              if (filters.date_from || filters.date_to) activeFilters.push('el rango de fechas')
+              if (filters.origin !== 'all' && activeFilters.length === 0) {
+                activeFilters.push(filters.origin === 'manual' ? 'origen manual' : 'origen proveedor')
+              }
+              if (activeFilters.length === 0) return 'No hay eventos.'
+              if (activeFilters.length === 1) return `Ningún evento coincide con ${activeFilters[0]}.`
+              return `Ningún evento coincide con los filtros combinados (${activeFilters.join(', ')}).`
+            })()}
           </p>
         )}
         {!loading && !error && events.length > 0 && (

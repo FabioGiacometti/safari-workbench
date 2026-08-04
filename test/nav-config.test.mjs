@@ -90,10 +90,10 @@ describe('nav-config: sectionMeta / groupMeta', () => {
 // parseHash now always returns a fully-populated `eventCatalog` object
 // (defaults applied) alongside { section, ruleId } — see nav-config.js for
 // the contract. This is the default shape for any hash that doesn't set
-// Event-catalog query params.
+// Event-catalog query params. provider/status/sort added in Loop 2.1.
 const DEFAULT_EVENT_CATALOG = {
-  venue: null, event: null, search: '', origin: 'all',
-  temporal: 'upcoming', date_from: '', date_to: '',
+  venue: null, event: null, search: '', origin: 'all', provider: null, status: null,
+  temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_asc',
 }
 
 describe('nav-config: parseHash', () => {
@@ -188,8 +188,8 @@ describe('nav-config: parseHash — Event catalog state (crear-evento)', () => {
   test('parses multiple params together', () => {
     const { eventCatalog } = parseHash('#/crear-evento?venue=v1&origin=provider&search=jazz&temporal=all')
     assert.deepEqual(eventCatalog, {
-      venue: 'v1', event: null, search: 'jazz', origin: 'provider',
-      temporal: 'all', date_from: '', date_to: '',
+      venue: 'v1', event: null, search: 'jazz', origin: 'provider', provider: null, status: null,
+      temporal: 'all', date_from: '', date_to: '', sort: 'date_asc',
     })
   })
 
@@ -201,6 +201,69 @@ describe('nav-config: parseHash — Event catalog state (crear-evento)', () => {
     const { eventCatalog, ruleId } = parseHash('#/crear-evento?venue=v1&rule=99')
     assert.equal(eventCatalog.venue, 'v1')
     assert.equal(ruleId, '99') // parsed but meaningless outside 'reglas' — consumer's job to ignore
+  })
+
+  // ── Loop 2.1: provider / status / sort persistence ──────────────────────
+
+  test('parses provider filter', () => {
+    assert.equal(parseHash('#/crear-evento?provider=ticketmaster').eventCatalog.provider, 'ticketmaster')
+  })
+
+  test('provider is not validated against a fixed enum (backend/pipeline-owned vocabulary)', () => {
+    // nav-config.js must not hardcode the provider list — any non-empty
+    // string is syntactically accepted; the backend decides if it matches.
+    assert.equal(parseHash('#/crear-evento?provider=some_future_provider').eventCatalog.provider, 'some_future_provider')
+  })
+
+  test('empty provider param yields null, not empty string', () => {
+    assert.equal(parseHash('#/crear-evento?provider=').eventCatalog.provider, null)
+  })
+
+  test('missing provider param yields null', () => {
+    assert.equal(parseHash('#/crear-evento').eventCatalog.provider, null)
+  })
+
+  test('parses status filter, validating against the known enum', () => {
+    assert.equal(parseHash('#/crear-evento?status=draft').eventCatalog.status, 'draft')
+    assert.equal(parseHash('#/crear-evento?status=published').eventCatalog.status, 'published')
+    assert.equal(parseHash('#/crear-evento?status=cancelled').eventCatalog.status, 'cancelled')
+    assert.equal(parseHash('#/crear-evento?status=none').eventCatalog.status, 'none')
+  })
+
+  test('invalid status value falls back to null (no filter), never throws', () => {
+    assert.equal(parseHash('#/crear-evento?status=bogus').eventCatalog.status, null)
+    assert.equal(parseHash('#/crear-evento?status=').eventCatalog.status, null)
+  })
+
+  test('parses sort, validating against the known enum', () => {
+    assert.equal(parseHash('#/crear-evento?sort=date_desc').eventCatalog.sort, 'date_desc')
+    assert.equal(parseHash('#/crear-evento?sort=date_asc').eventCatalog.sort, 'date_asc')
+  })
+
+  test('invalid sort value falls back to date_asc', () => {
+    assert.equal(parseHash('#/crear-evento?sort=title_asc').eventCatalog.sort, 'date_asc')
+    assert.equal(parseHash('#/crear-evento?sort=').eventCatalog.sort, 'date_asc')
+  })
+
+  test('combined provider+status+sort parse together correctly', () => {
+    const { eventCatalog } = parseHash('#/crear-evento?origin=provider&provider=ticketmaster&status=none&sort=date_desc')
+    assert.equal(eventCatalog.origin, 'provider')
+    assert.equal(eventCatalog.provider, 'ticketmaster')
+    assert.equal(eventCatalog.status, 'none')
+    assert.equal(eventCatalog.sort, 'date_desc')
+  })
+
+  test('older Event URLs without provider/status/sort remain backward compatible', () => {
+    // A URL built before Loop 2.1 (or bookmarked/shared before this change)
+    // has no provider/status/sort params at all — must parse to the same
+    // defaults as an explicit omission, never throw or misparse.
+    const { eventCatalog } = parseHash('#/crear-evento?venue=v1&origin=manual&search=rock')
+    assert.equal(eventCatalog.provider, null)
+    assert.equal(eventCatalog.status, null)
+    assert.equal(eventCatalog.sort, 'date_asc')
+    assert.equal(eventCatalog.venue, 'v1')
+    assert.equal(eventCatalog.origin, 'manual')
+    assert.equal(eventCatalog.search, 'rock')
   })
 })
 
@@ -292,5 +355,74 @@ describe('nav-config: buildHash — Event catalog state (crear-evento)', () => {
   test('date range is serialized when valid-shaped', () => {
     const hash = buildHash('crear-evento', null, { date_from: '2026-08-01', date_to: '2026-08-31' })
     assert.equal(hash, '#/crear-evento?date_from=2026-08-01&date_to=2026-08-31')
+  })
+
+  // ── Loop 2.1: provider / status / sort persistence ──────────────────────
+
+  test('provider filter is serialized', () => {
+    assert.equal(buildHash('crear-evento', null, { provider: 'ticketmaster' }), '#/crear-evento?provider=ticketmaster')
+  })
+
+  test('sort is serialized only when non-default', () => {
+    assert.equal(buildHash('crear-evento', null, { sort: 'date_desc' }), '#/crear-evento?sort=date_desc')
+    assert.equal(buildHash('crear-evento', null, { sort: 'date_asc' }), '#/crear-evento')
+  })
+
+  test('status filter is serialized', () => {
+    assert.equal(buildHash('crear-evento', null, { status: 'draft' }), '#/crear-evento?status=draft')
+    assert.equal(buildHash('crear-evento', null, { status: 'none' }), '#/crear-evento?status=none')
+  })
+
+  test('example URL from spec: origin=provider&provider=ticketmaster&sort=date_desc', () => {
+    const hash = buildHash('crear-evento', null, { origin: 'provider', provider: 'ticketmaster', sort: 'date_desc' })
+    assert.equal(hash, '#/crear-evento?origin=provider&provider=ticketmaster&sort=date_desc')
+  })
+
+  test('example URL from spec: venue+provider+sort combination', () => {
+    const hash = buildHash('crear-evento', null, { venue: 'venue-id-1', provider: 'alpogo', sort: 'date_asc' })
+    assert.equal(hash, '#/crear-evento?venue=venue-id-1&provider=alpogo')
+  })
+
+  test('provider+sort round-trip through parseHash', () => {
+    const hash = buildHash('crear-evento', null, { origin: 'provider', provider: 'quality', sort: 'date_desc' })
+    const parsed = parseHash(hash)
+    assert.equal(parsed.eventCatalog.provider, 'quality')
+    assert.equal(parsed.eventCatalog.sort, 'date_desc')
+  })
+
+  test('refresh-equivalent round trip preserves provider and sort exactly', () => {
+    // Simulates: operator sets provider+sort, URL updates, page hard-refreshes
+    // (parseHash re-run from scratch), state must be identical.
+    const before = { venue: null, event: null, search: '', origin: 'provider', provider: 'edenentradas', status: null, temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_desc' }
+    const hash = buildHash('crear-evento', null, before)
+    const after = parseHash(hash).eventCatalog
+    assert.deepEqual(after, before)
+  })
+
+  test('Venue + provider + status deep link combination', () => {
+    const hash = buildHash('crear-evento', null, { venue: 'v42', provider: 'quality', status: 'none' })
+    assert.equal(hash, '#/crear-evento?venue=v42&provider=quality&status=none')
+    const parsed = parseHash(hash)
+    assert.equal(parsed.eventCatalog.venue, 'v42')
+    assert.equal(parsed.eventCatalog.provider, 'quality')
+    assert.equal(parsed.eventCatalog.status, 'none')
+  })
+
+  test('selected Event id is preserved alongside provider/status/sort', () => {
+    const hash = buildHash('crear-evento', null, { event: 'tm-xyz', provider: 'ticketmaster', status: 'none', sort: 'date_desc' })
+    const parsed = parseHash(hash).eventCatalog
+    assert.equal(parsed.event, 'tm-xyz')
+    assert.equal(parsed.provider, 'ticketmaster')
+    assert.equal(parsed.status, 'none')
+    assert.equal(parsed.sort, 'date_desc')
+  })
+
+  test('canonical-rule deep link is unaffected by provider/status/sort additions', () => {
+    assert.equal(buildHash('reglas', '42'), '#/reglas?rule=42')
+    assert.deepEqual(parseHash('#/reglas?rule=42'), { section: 'reglas', ruleId: '42', eventCatalog: DEFAULT_EVENT_CATALOG })
+  })
+
+  test('provider/status/sort params ignored on non-crear-evento sections', () => {
+    assert.equal(buildHash('conflicts', null, { provider: 'ticketmaster', status: 'draft', sort: 'date_desc' }), '#/conflicts')
   })
 })

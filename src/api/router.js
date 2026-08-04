@@ -14,6 +14,8 @@ import * as rules from './handlers/rules.js'
  * Routes:
  *   GET    []                                         → events.list
  *   POST   []                                         → events.create  (body = event fields)
+ *   GET    ['facets']                                 → events.facets  (Loop 2.1 — provider/status facets)
+ *   GET    ['events', 'facets']                       → events.facets  (same, explicit /events sub-path)
  *   GET    [id]                                       → events.get
  *   PATCH  [id]                                       → events.update
  *   POST   [id, 'publish']                            → events.publish
@@ -216,6 +218,15 @@ export async function route(req, res, user, pathSegments) {
     if (method === 'GET')  return events.list(req, res, user)
     if (method === 'POST') return events.create(req, res, user)
     return badRequest(res, 'method_not_allowed')
+  }
+
+  // /api/admin/events/facets  and  /api/admin/facets — read-only provider/status
+  // facet metadata for the unified catalog (Loop 2.1). Must be checked before
+  // the generic id/action dispatch below, or "facets" would be misread as an
+  // event id under the /api/admin/:id shorthand.
+  if ((seg0 === 'events' && seg1 === 'facets' && !seg2) || (seg0 === 'facets' && !seg1)) {
+    if (method !== 'GET') return badRequest(res, 'method_not_allowed')
+    return events.facets(req, res, user)
   }
 
   // /api/admin/events/:id  or  /api/admin/:id

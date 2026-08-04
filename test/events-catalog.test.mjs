@@ -1,20 +1,29 @@
 /**
- * Loop 2 — Unified Event Catalog: backend query-parsing tests.
+ * Loop 2 / 2.1 — Unified Event Catalog: backend query-parsing tests.
  *
  * Run:  node --test test/events-catalog.test.mjs
  *
  * Tests the pure, DB-free helpers extracted from
  * src/api/handlers/events.js (parseListQuery, parseDateParam, escapeIlike,
- * isManualId, todayPartsInBuenosAires). These functions never call
- * getAdminClient(), so they're safe to import and exercise directly without
- * env vars or a live Supabase client — following the same pure-logic-test
- * pattern as test/venue-without-geo.test.mjs.
+ * isManualId, isManualEvent, todayPartsInBuenosAires). These functions never
+ * call getAdminClient(), so they're safe to import and exercise directly
+ * without env vars or a live Supabase client — following the same
+ * pure-logic-test pattern as test/venue-without-geo.test.mjs.
+ *
+ * Loop 2.1 additions: status-filter enum validation in parseListQuery, and
+ * isManualEvent() — the explicit origin/authority classification that
+ * replaced id-prefix-based classification in the UI and in get()/list().
+ * Facet DISCOVERY (discoverProviderFacets/computeStatusFacets) is not
+ * covered here — it requires a live Supabase client (skip-scan + count
+ * queries) and is verified instead via the live authenticated browser run
+ * documented in the Loop 2.1 report, consistent with how list()/get()'s own
+ * live DB queries were never unit-tested in Loop 2 either.
  */
 
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  parseListQuery, parseDateParam, escapeIlike, isManualId, todayPartsInBuenosAires,
+  parseListQuery, parseDateParam, escapeIlike, isManualId, isManualEvent, todayPartsInBuenosAires,
 } from '../src/api/handlers/events.js'
 
 // ---------------------------------------------------------------------------
@@ -136,8 +145,11 @@ describe('parseListQuery: search and string filters', () => {
     assert.equal(parseListQuery({ city: '  Córdoba  ' }).city, 'Córdoba')
   })
 
-  test('venue_id and status pass through trimmed', () => {
+  test('venue_id passes through trimmed', () => {
     assert.equal(parseListQuery({ venue_id: ' abc-123 ' }).venueId, 'abc-123')
+  })
+
+  test('status is validated against the enum, not merely trimmed', () => {
     assert.equal(parseListQuery({ status: ' draft ' }).status, 'draft')
   })
 
@@ -148,6 +160,52 @@ describe('parseListQuery: search and string filters', () => {
     assert.equal(r.city, '')
     assert.equal(r.venueId, '')
     assert.equal(r.status, '')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// parseListQuery — status filter (Loop 2.1 Correction 4)
+// ---------------------------------------------------------------------------
+describe('parseListQuery: status filter', () => {
+  test('accepts every documented manual-lifecycle value', () => {
+    assert.equal(parseListQuery({ status: 'draft' }).status, 'draft')
+    assert.equal(parseListQuery({ status: 'published' }).status, 'published')
+    assert.equal(parseListQuery({ status: 'cancelled' }).status, 'cancelled')
+  })
+
+  test('accepts "none" as the documented sentinel for NULL/unmanaged status', () => {
+    assert.equal(parseListQuery({ status: 'none' }).status, 'none')
+  })
+
+  test('empty string means "no status filter", same as omitting the param', () => {
+    assert.equal(parseListQuery({ status: '' }).status, '')
+    assert.equal(parseListQuery({}).status, '')
+  })
+
+  test('an unrecognized status value is dropped (no filter), not passed through raw', () => {
+    // Unlike origin/temporal/sort, an invalid status must not silently
+    // coerce to some default that could narrow results unexpectedly — it is
+    // simply not applied, exactly as if the param were absent.
+    assert.equal(parseListQuery({ status: 'archived' }).status, '')
+    assert.equal(parseListQuery({ status: 'bogus' }).status, '')
+    assert.equal(parseListQuery({ status: 'NULL' }).status, '') // case-sensitive, not the SQL keyword
+  })
+
+  test('status combines with origin without cross-interference', () => {
+    const manual = parseListQuery({ origin: 'manual', status: 'published' })
+    assert.equal(manual.origin, 'manual')
+    assert.equal(manual.status, 'published')
+
+    const provider = parseListQuery({ origin: 'provider', status: 'none' })
+    assert.equal(provider.origin, 'provider')
+    assert.equal(provider.status, 'none')
+  })
+
+  test('status combines with provider filter (no incompatibility rule, unlike manual-origin+provider)', () => {
+    const r = parseListQuery({ provider: 'ticketmaster', status: 'none' })
+    assert.equal(r.error, undefined)
+    assert.equal(r.provider, 'ticketmaster')
+    assert.equal(r.status, 'none')
   })
 })
 
@@ -209,9 +267,14 @@ describe('parseListQuery: date range', () => {
 })
 
 // ---------------------------------------------------------------------------
-// isManualId — provider-event read-only classification
+// isManualId — LEGACY route-level id-prefix check. Retained ONLY for the
+// mutation routes (update/publish/cancel/audit), which reject any id not
+// shaped like `manual-<uuid>` before even reading the row — a narrow "this
+// route only speaks manual ids" guard, not an authority decision. Loop 2.1
+// removed every OTHER use of this function (list/get/UI classification) in
+// favor of isManualEvent() below, which is the actual authority contract.
 // ---------------------------------------------------------------------------
-describe('isManualId: manual-vs-provider classification', () => {
+describe('isManualId: legacy id-prefix check (route-level only, not authority)', () => {
   test('manual- prefixed ids are classified as manual', () => {
     assert.equal(isManualId('manual-abc123'), true)
   })
@@ -230,6 +293,62 @@ describe('isManualId: manual-vs-provider classification', () => {
 
   test('id merely containing "manual" but not prefixed is not classified as manual', () => {
     assert.equal(isManualId('not-manual-really'), false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// isManualEvent — Loop 2.1 Correction 3: the explicit, centralized origin/
+// authority classification. list() and get() both attach `is_manual` to
+// every event they return, derived from `provider === 'manual'` — NEVER from
+// the id. This is the single source of truth the UI must consult; the
+// mirror function in src/EventCatalog.jsx implements the identical priority
+// order and must never diverge from this one.
+// ---------------------------------------------------------------------------
+describe('isManualEvent: explicit origin/authority classification', () => {
+  test('is_manual=true classifies as manual, regardless of id shape', () => {
+    assert.equal(isManualEvent({ id: 'manual-abc', is_manual: true, provider: 'manual' }), true)
+    assert.equal(isManualEvent({ id: 'tm-xyz', is_manual: true, provider: 'manual' }), true) // nonstandard id, still manual
+  })
+
+  test('is_manual=false classifies as provider-managed, regardless of id shape', () => {
+    assert.equal(isManualEvent({ id: 'tm-xyz', is_manual: false, provider: 'ticketmaster' }), false)
+    assert.equal(isManualEvent({ id: 'manual-looking-id', is_manual: false, provider: 'ticketmaster' }), false) // manual-looking id, still provider
+  })
+
+  test('provider === "manual" classifies as manual when is_manual is absent', () => {
+    assert.equal(isManualEvent({ id: 'whatever-id-123', provider: 'manual' }), true)
+  })
+
+  test('provider !== "manual" classifies as provider-managed when is_manual is absent', () => {
+    assert.equal(isManualEvent({ id: 'manual-shaped-but-not', provider: 'ticketmaster' }), false)
+    assert.equal(isManualEvent({ id: 'alpogo-123', provider: 'alpogo' }), false)
+  })
+
+  test('a provider event with a manual-looking id remains provider-managed (never editable)', () => {
+    // The exact scenario the review flagged: id prefix must never override
+    // the explicit provider field.
+    assert.equal(isManualEvent({ id: 'manual-should-not-matter', provider: 'quality', is_manual: false }), false)
+  })
+
+  test('a manual event with a nonstandard id remains manual', () => {
+    assert.equal(isManualEvent({ id: 'legacy-row-9', provider: 'manual', is_manual: true }), true)
+  })
+
+  test('missing origin (no is_manual, no provider) fails CLOSED to read-only', () => {
+    assert.equal(isManualEvent({ id: 'manual-abc' }), false) // id alone is never sufficient
+    assert.equal(isManualEvent({}), false)
+  })
+
+  test('null/undefined event fails closed, never throws', () => {
+    assert.equal(isManualEvent(null), false)
+    assert.equal(isManualEvent(undefined), false)
+  })
+
+  test('is_manual takes priority over provider when both are present and would disagree', () => {
+    // Should never happen from a well-formed backend response, but the
+    // priority order must be deterministic if it ever does.
+    assert.equal(isManualEvent({ provider: 'manual', is_manual: false }), false)
+    assert.equal(isManualEvent({ provider: 'ticketmaster', is_manual: true }), true)
   })
 })
 

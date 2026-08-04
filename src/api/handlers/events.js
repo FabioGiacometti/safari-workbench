@@ -76,8 +76,40 @@ function buildDedupeKey(title, venueName, year, month, day) {
   return `manual::${slug}::${venueName}::${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`
 }
 
+// Legacy/route-level check ONLY — retained for the mutation routes below
+// (update/publish/cancel/audit), which historically address manual rows by
+// their `manual-<uuid>` id prefix and reject anything else with 404 before
+// even reading the row. That is a deliberate, narrow "this route only
+// speaks manual-event ids" guard, not an authority/classification decision —
+// it never determines whether an *already-fetched* event is editable in the
+// unified catalog. See isManualEvent() below for the classification the UI
+// and the read endpoints (list/get) must use instead.
 export function isManualId(id) {
   return typeof id === 'string' && id.startsWith('manual-')
+}
+
+// ─── explicit origin/authority classification (Loop 2.1 correction) ────────
+//
+// The single source of truth for "is this event operator-editable in the
+// unified catalog". Priority, per the Loop 2.1 spec:
+//   1. event.is_manual, when the backend has already computed it (both list()
+//      and get() always set this now — see below).
+//   2. event.provider === 'manual', when only a raw row (no is_manual field)
+//      is available — e.g. a caller that fetched a row before this field
+//      existed, or a test fixture.
+//   3. Fails CLOSED to false (read-only/provider) when neither is present —
+//      missing/unknown origin must never be treated as editable.
+// Never consults the event id. A provider event whose id happens to start
+// with "manual-" (never true in production — ids are provider-assigned and
+// provider != 'manual' — but not structurally impossible) must still be
+// classified as provider-owned; a manual event with a non-standard id must
+// still be classified as manual. Both are covered by rule 2 since provider
+// is what's actually authoritative.
+export function isManualEvent(event) {
+  if (!event) return false
+  if (typeof event.is_manual === 'boolean') return event.is_manual
+  if (typeof event.provider === 'string') return event.provider === 'manual'
+  return false // missing origin — fail closed to read-only
 }
 
 // ─── unified catalog: list ──────────────────────────────────────────────────
@@ -101,6 +133,15 @@ const VALID_SORT         = ['date_asc', 'date_desc']
 const MAX_SEARCH_LEN     = 100
 const MAX_PROVIDER_LEN   = 50
 const MAX_CITY_LEN       = 100
+
+// Manual (`provider='manual'`) events use a real editorial status
+// (draft/published/cancelled). Provider-sourced events never carry an
+// editorial status — the column is always NULL for them (confirmed live:
+// every sampled provider row has status=null; the pipeline never writes this
+// column). `none` is the documented, unambiguous wire value a caller uses to
+// request "no editorial status" — never an empty string, which would be
+// indistinguishable from "no status filter applied".
+const VALID_STATUS_VALUES = ['draft', 'published', 'cancelled', 'none']
 
 export function todayPartsInBuenosAires() {
   // Argentina is UTC-3, no DST — a fixed-offset computation is fine here and
@@ -137,7 +178,12 @@ export function parseListQuery(q) {
   const provider = (q.provider ?? '').trim().slice(0, MAX_PROVIDER_LEN)
   const city     = (q.city ?? '').trim().slice(0, MAX_CITY_LEN)
   const venueId  = (q.venue_id ?? '').trim()
-  const status   = (q.status ?? '').trim()
+
+  // Unlike origin/temporal/sort, an invalid/unrecognized status value is not
+  // silently coerced to a default — it is dropped (filter not applied) so an
+  // unrecognized value never accidentally narrows results to zero rows.
+  const rawStatus = (q.status ?? '').trim()
+  const status = VALID_STATUS_VALUES.includes(rawStatus) ? rawStatus : ''
 
   if (provider && origin === 'manual') return { error: 'provider_filter_incompatible_with_manual_origin' }
 
@@ -159,32 +205,125 @@ export function escapeIlike(term) {
   return term.replace(/[%_]/g, c => `\\${c}`)
 }
 
+// Applies the filter dimensions shared between the main list query and the
+// facet queries. `skip` lets a caller omit one dimension from its own facet
+// computation (e.g. the provider facet must NOT filter by the currently
+// selected `provider`, or the dropdown would collapse to a single option the
+// moment an operator picks one — see "Facet semantics" in the Loop 2.1
+// report). Origin/venue/temporal/date range ARE applied to facets, so facet
+// options always reflect "what's available under the current scope", not
+// "what's available globally regardless of scope".
+function applySharedFilters(query, parsed, skip = {}) {
+  const { origin, temporal, provider, city, venueId, status, search, dateFrom, dateTo } = parsed
+
+  if (!skip.origin) {
+    if (origin === 'manual')   query = query.eq('provider', 'manual')
+    if (origin === 'provider') query = query.neq('provider', 'manual')
+  }
+  if (!skip.provider && provider) query = query.eq('provider', provider)
+  if (!skip.venue && venueId)     query = query.eq('venue_id', venueId)
+  if (!skip.city && city)         query = query.ilike('city', `%${city}%`)
+  if (!skip.status && status)     query = status === 'none' ? query.is('status', null) : query.eq('status', status)
+  if (!skip.search && search)     query = query.ilike('title', `%${escapeIlike(search)}%`)
+
+  if (!skip.temporal) {
+    const { y, m, d } = todayPartsInBuenosAires()
+    if (temporal === 'upcoming') {
+      query = query.or(`year.gt.${y},and(year.eq.${y},month.gt.${m}),and(year.eq.${y},month.eq.${m},day.gte.${d})`)
+    } else if (temporal === 'past') {
+      query = query.or(`year.lt.${y},and(year.eq.${y},month.lt.${m}),and(year.eq.${y},month.eq.${m},day.lt.${d})`)
+    }
+  }
+
+  if (!skip.dateRange) {
+    if (dateFrom) query = query.or(`year.gt.${dateFrom.y},and(year.eq.${dateFrom.y},month.gt.${dateFrom.m}),and(year.eq.${dateFrom.y},month.eq.${dateFrom.m},day.gte.${dateFrom.d})`)
+    if (dateTo)   query = query.or(`year.lt.${dateTo.y},and(year.eq.${dateTo.y},month.lt.${dateTo.m}),and(year.eq.${dateTo.y},month.eq.${dateTo.m},day.lte.${dateTo.d})`)
+  }
+
+  return query
+}
+
+const FACET_PROBE_SAFETY_CAP = 50 // hard ceiling on distinct-value probes — real cardinality is ~7
+
+// Discovers the complete, exact set of distinct `provider` values present
+// under the given (already-filtered) scope, without ever fetching event rows
+// or scanning the full table. Uses a "skip scan": since PostgREST returns
+// rows in ascending `provider` order, each probe fetches exactly ONE row
+// (`select('provider').order('provider').gt('provider', lastSeen).limit(1)`)
+// to jump directly to the next distinct value — cost is O(distinct count)
+// round-trips, not O(row count). This was validated live: 7 real providers
+// resolved in 7 probes regardless of the fact the table has 64k+ rows and the
+// project's PostgREST instance caps any single request at 1000 rows (which
+// makes a naive "select provider, dedupe client-side" approach silently
+// incomplete — confirmed live: a 1000-row unsorted sample returned only
+// 'alpogo', missing autoentrada/edenentradas/manual/plazadelamusica/quality/
+// ticketmaster entirely).
+//
+// Each discovered value is then paired with an exact `head:true` count under
+// the SAME scope, run in parallel. No provider list is hardcoded anywhere —
+// completeness comes from the skip-scan itself, so a provider added to the
+// pipeline in the future appears here automatically with zero code change.
+async function discoverProviderFacets(db, parsed) {
+  const distinctValues = []
+  let last = null
+  for (let i = 0; i < FACET_PROBE_SAFETY_CAP; i++) {
+    let probe = applySharedFilters(
+      db.from('events').select('provider'),
+      parsed,
+      { provider: true }, // never filter facets by the currently-selected provider
+    ).order('provider', { ascending: true }).limit(1)
+    if (last != null) probe = probe.gt('provider', last)
+
+    const { data, error } = await probe
+    if (error) return { error }
+    if (!data || data.length === 0) break
+    const value = data[0].provider
+    if (value == null) break // NULLs sort last in ascending order — stop, don't loop forever
+    distinctValues.push(value)
+    last = value
+  }
+
+  const counted = await Promise.all(distinctValues.map(async (value) => {
+    const { count, error } = await applySharedFilters(
+      db.from('events').select('id', { count: 'exact', head: true }),
+      parsed,
+      { provider: true },
+    ).eq('provider', value)
+    return { value, count: error ? null : (count ?? 0), error }
+  }))
+
+  const firstError = counted.find(c => c.error)
+  if (firstError) return { error: firstError.error }
+
+  return { facets: counted.map(({ value, count }) => ({ value, count })).filter(f => f.count > 0) }
+}
+
+// Status facets: unlike providers, the full status vocabulary is small,
+// fixed, and known (VALID_STATUS_VALUES minus the sentinel is exactly the
+// manual-event lifecycle plus one "no editorial status" bucket for provider
+// rows) — no discovery scan needed, just one bounded parallel count fan-out
+// under the current scope (again never filtered by the currently-selected
+// status, for the same reason providers aren't self-filtered).
+async function computeStatusFacets(db, parsed) {
+  const counted = await Promise.all(VALID_STATUS_VALUES.map(async (value) => {
+    let q = applySharedFilters(db.from('events').select('id', { count: 'exact', head: true }), parsed, { status: true })
+    q = value === 'none' ? q.is('status', null) : q.eq('status', value)
+    const { count, error } = await q
+    return { value, count: error ? null : (count ?? 0), error }
+  }))
+  const firstError = counted.find(c => c.error)
+  if (firstError) return { error: firstError.error }
+  return { facets: counted.map(({ value, count }) => ({ value, count })).filter(f => f.count > 0) }
+}
+
 export async function list(req, res, _user) {
   const parsed = parseListQuery(req.query)
   if (parsed.error) return badRequest(res, parsed.error)
 
-  const { origin, temporal, sort, search, provider, city, venueId, status, limit, offset, dateFrom, dateTo } = parsed
+  const { sort, limit, offset } = parsed
 
   const db = getAdminClient()
-  let query = db.from('events').select(LIST_COLUMNS, { count: 'exact' })
-
-  if (origin === 'manual')   query = query.eq('provider', 'manual')
-  if (origin === 'provider') query = query.neq('provider', 'manual')
-  if (provider)               query = query.eq('provider', provider)
-  if (venueId)                query = query.eq('venue_id', venueId)
-  if (city)                   query = query.ilike('city', `%${city}%`)
-  if (status)                 query = query.eq('status', status)
-  if (search)                 query = query.ilike('title', `%${escapeIlike(search)}%`)
-
-  const { y, m, d } = todayPartsInBuenosAires()
-  if (temporal === 'upcoming') {
-    query = query.or(`year.gt.${y},and(year.eq.${y},month.gt.${m}),and(year.eq.${y},month.eq.${m},day.gte.${d})`)
-  } else if (temporal === 'past') {
-    query = query.or(`year.lt.${y},and(year.eq.${y},month.lt.${m}),and(year.eq.${y},month.eq.${m},day.lt.${d})`)
-  }
-
-  if (dateFrom) query = query.or(`year.gt.${dateFrom.y},and(year.eq.${dateFrom.y},month.gt.${dateFrom.m}),and(year.eq.${dateFrom.y},month.eq.${dateFrom.m},day.gte.${dateFrom.d})`)
-  if (dateTo)   query = query.or(`year.lt.${dateTo.y},and(year.eq.${dateTo.y},month.lt.${dateTo.m}),and(year.eq.${dateTo.y},month.eq.${dateTo.m},day.lte.${dateTo.d})`)
+  let query = applySharedFilters(db.from('events').select(LIST_COLUMNS, { count: 'exact' }), parsed)
 
   const ascending = sort === 'date_asc'
   query = query
@@ -197,28 +336,80 @@ export async function list(req, res, _user) {
   const { data, error, count } = await query
   if (error) return serverError(res, 'events list failed', error)
 
+  // is_manual is derived from `provider` (the explicit origin contract), not
+  // from the row's id — see isManualEvent() above. Added to every list row so
+  // the UI never needs to re-derive origin from the id prefix either.
+  const events = (data ?? []).map(e => ({ ...e, is_manual: e.provider === 'manual' }))
+
   res.status(200).json({
     ok: true,
-    events: data ?? [],
+    events,
     total: count ?? 0,
     limit,
     offset,
   })
 }
 
+// ─── unified catalog: facets ────────────────────────────────────────────────
+//
+// GET /api/admin/events/facets — a dedicated, additive, read-only endpoint
+// (does not touch or duplicate the events.list route) returning the complete
+// set of provider/status values available under the current filter scope,
+// each with an exact count. Deliberately separate from list() rather than
+// inlined into every list response: the provider skip-scan is O(distinct
+// count) round-trips (~7 sequential probes in production, ~2-3s cold), which
+// is cheap ONCE but would be wasteful to repeat on every page/sort/search
+// keystroke-driven list refresh. The catalog UI calls this endpoint only when
+// the facet-relevant scope changes (origin/venue/temporal/date range), not on
+// every list refresh — see EventCatalog.jsx.
+//
+// Facet scope semantics (deterministic, documented contract):
+//   - Respects: origin, venue_id, temporal, date_from/date_to, search, city.
+//   - Does NOT respect the currently-selected `provider` filter when
+//     computing provider facets, and does NOT respect the currently-selected
+//     `status` filter when computing status facets — otherwise the dropdown
+//     would collapse to a single remaining option the instant an operator
+//     picked one, making it impossible to switch back. This is the one
+//     deliberate exception to "facets reflect the current scope".
+//   - Provider facets ARE constrained by the currently-selected `status`
+//     filter (and vice versa) — i.e. each facet dimension ignores only
+//     itself, not its sibling dimensions.
+export async function facets(req, res, _user) {
+  const parsed = parseListQuery(req.query)
+  if (parsed.error) return badRequest(res, parsed.error)
+
+  const db = getAdminClient()
+  const [providerFacetResult, statusFacetResult] = await Promise.all([
+    discoverProviderFacets(db, parsed),
+    computeStatusFacets(db, parsed),
+  ])
+
+  if (providerFacetResult.error) return serverError(res, 'events provider facets failed', providerFacetResult.error)
+  if (statusFacetResult.error) return serverError(res, 'events status facets failed', statusFacetResult.error)
+
+  res.status(200).json({
+    ok: true,
+    facets: {
+      providers: providerFacetResult.facets,
+      statuses: statusFacetResult.facets,
+    },
+  })
+}
+
 // ─── unified catalog: detail ────────────────────────────────────────────────
 //
-// Works for both manual (id starts with 'manual-') and provider events (any
-// other id). Read-only for provider rows — callers must not expose write
-// affordances for them; that policy lives in the client, not here, but this
-// handler does add an `is_manual` flag so the client never has to re-derive
-// origin from the id prefix.
+// Works for both manual (provider==='manual') and provider events (any other
+// provider value). Read-only for provider rows — callers must not expose
+// write affordances for them; that policy lives in the client, not here, but
+// this handler does add an `is_manual` flag (derived from `provider`, the
+// explicit origin contract) so the client never has to re-derive origin from
+// the id prefix.
 
 export async function get(req, res, _user, id) {
   const db = getAdminClient()
   const event = await fetchEvent(db, id)
   if (!event) return notFound(res)
-  res.status(200).json({ ok: true, event: { ...event, is_manual: isManualId(event.id) } })
+  res.status(200).json({ ok: true, event: { ...event, is_manual: event.provider === 'manual' } })
 }
 
 export async function create(req, res, user) {

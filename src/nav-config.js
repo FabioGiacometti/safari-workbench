@@ -65,26 +65,53 @@ export function groupMeta(id) {
 // Two query contracts exist today, each scoped to its own section so they
 // never collide:
 //   - 'reglas'       → ?rule=<ruleId>                         (canonical-rule deep link, pre-existing)
-//   - 'crear-evento' → ?venue=&origin=&search=&event=&temporal=&date_from=&date_to=  (Event catalog state, Loop 2)
+//   - 'crear-evento' → ?venue=&origin=&provider=&status=&search=&event=&temporal=&date_from=&date_to=&sort=
+//     (Event catalog state — venue/origin/search/event/temporal/date_from/date_to from Loop 2;
+//     provider/status/sort added in Loop 2.1 — see the corrective report for why they were
+//     missing from Loop 2's URL contract.)
 // Every other section ignores query params entirely.
+//
+// Parameter serialization order in buildHash() is fixed by
+// EVENT_CATALOG_PARAM_DEFAULTS's key order (Object.entries iterates
+// insertion order for string keys) — deterministic, not alphabetical or
+// input-order-dependent, so the same filter state always serializes to the
+// exact same query string byte-for-byte.
 // ---------------------------------------------------------------------------
 
 // Event-catalog query keys recognized on the 'crear-evento' section, and
 // their defaults. A param is omitted from the built hash when it equals its
-// default — keeps URLs short and stable for the common case.
+// default — keeps URLs short and stable for the common case. Key order here
+// IS the serialization order (see buildHash below).
 const EVENT_CATALOG_PARAM_DEFAULTS = {
   venue:    null,   // venue_id filter (deep link from Venue detail)
   origin:   'all',  // 'all' | 'manual' | 'provider'
+  provider: null,   // specific provider slug (e.g. 'ticketmaster') — Loop 2.1
+  status:   null,   // 'draft' | 'published' | 'cancelled' | 'none' — Loop 2.1
   search:   '',     // title search
   event:    null,   // selected event id (detail panel)
   temporal: 'upcoming', // 'all' | 'upcoming' | 'past'
   date_from: '',    // 'YYYY-MM-DD'
   date_to:   '',    // 'YYYY-MM-DD'
+  sort:     'date_asc', // 'date_asc' | 'date_desc' — Loop 2.1
 }
 
 const VALID_ORIGIN_VALUES   = new Set(['all', 'manual', 'provider'])
 const VALID_TEMPORAL_VALUES = new Set(['all', 'upcoming', 'past'])
+const VALID_SORT_VALUES     = new Set(['date_asc', 'date_desc'])
+const VALID_STATUS_VALUES   = new Set(['draft', 'published', 'cancelled', 'none'])
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+// Provider is intentionally NOT validated against a fixed enum here — the
+// set of real providers is backend/pipeline-owned (see events.js facets) and
+// nav-config.js must not hardcode it. Any non-empty string is accepted as a
+// syntactically valid provider filter value; the backend is the sole
+// authority on whether it actually matches anything (an unknown provider
+// simply yields zero results, exactly like an unknown search term would —
+// never a parse error).
+function sanitizeProviderParam(raw) {
+  const trimmed = (raw ?? '').trim()
+  return trimmed ? trimmed.slice(0, 50) : null
+}
 
 function sanitizeEventCatalogParams(params) {
   const venue    = params.get('venue') || null
@@ -92,6 +119,9 @@ function sanitizeEventCatalogParams(params) {
   const search   = params.get('search') || ''
   const rawOrigin   = params.get('origin')
   const rawTemporal = params.get('temporal')
+  const rawSort     = params.get('sort')
+  const rawStatus   = params.get('status')
+  const rawProvider = params.get('provider')
   const rawDateFrom = params.get('date_from') || ''
   const rawDateTo   = params.get('date_to') || ''
 
@@ -100,9 +130,12 @@ function sanitizeEventCatalogParams(params) {
     event,
     search,
     origin:   VALID_ORIGIN_VALUES.has(rawOrigin) ? rawOrigin : EVENT_CATALOG_PARAM_DEFAULTS.origin,
+    provider: sanitizeProviderParam(rawProvider),
+    status:   VALID_STATUS_VALUES.has(rawStatus) ? rawStatus : null,
     temporal: VALID_TEMPORAL_VALUES.has(rawTemporal) ? rawTemporal : EVENT_CATALOG_PARAM_DEFAULTS.temporal,
     date_from: DATE_RE.test(rawDateFrom) ? rawDateFrom : '',
     date_to:   DATE_RE.test(rawDateTo)   ? rawDateTo   : '',
+    sort:     VALID_SORT_VALUES.has(rawSort) ? rawSort : EVENT_CATALOG_PARAM_DEFAULTS.sort,
   }
 }
 
