@@ -105,12 +105,34 @@ This is safe **only** in the `controlled-integration` worktree (or an equally cl
 
 **Future post-push rollback** (only if a problem is discovered after `git push origin master` has been run):
 ```bash
-git revert --no-edit f1fcf04..HEAD    # or the specific commit range, once known
+git revert --no-commit c38267a5e8db91799131c88e2f9ae33916b000e2..fdb853ae9e3042c2c35b6c431bdb83c8ab680b62
+git commit -m "revert: Workbench Loops 1, 2 and 2.1 integration"
 ```
-Non-destructive — creates a new commit undoing the changes rather than rewriting shared history. Force-push is explicitly not recommended as a normal rollback path per the task mandate.
+The range must start at the pre-integration commit (`c38267a`, the commit `master` pointed to before this integration), not at `f1fcf04..HEAD` — that narrower range would only cover commits after Loop 2.1 (in this case just the report commit `fdb853a`) and would fail to revert Loop 1, Loop 2, or Loop 2.1 themselves. `--no-commit` batches all reverts from the range into one commit instead of one revert commit per original commit, keeping the rollback atomic and easy to re-revert if needed. Non-destructive — creates new commit(s) undoing the changes rather than rewriting shared history. Force-push is explicitly not recommended as a normal rollback path per the task mandate.
 
-## 9. Verdict
+## 10. Integration Closure Attempt (2026-08-04, follow-up)
 
-**INTEGRATED LOCALLY — BROWSER VERIFICATION BLOCKED**
+A second task ("Integration Closure — Browser Verification and Push Readiness") re-verified the Git state above and requested authenticated browser verification of integrated local `master` (`fdb853a`).
 
-All Git-mechanical integration steps succeeded cleanly: fast-forward-only merge with zero conflicts, 239/239 tests passing both before and after integration, clean production build, zero secrets in the delta, all three loop reports present and correctly positioned, and the Option B decision (no test-operator authorization) was honored exactly — the main checkout's uncommitted `auth.js` change was never touched, staged, or silently dropped. The sole open item is authenticated browser verification, which this task correctly refuses to fake or work around via credential impersonation, consistent with Option B's explicit instruction to report this as blocked rather than compromise on the authentication boundary. Deployment readiness therefore requires a human (or properly-credentialed agent) to complete the 17-scenario browser checklist before this integration should be pushed.
+**Phase 1 re-verification — all clean, no blockers:**
+- `origin/master` unchanged at `c38267a5e8db91799131c88e2f9ae33916b000e2`.
+- Local `master` (integration worktree) unchanged at `fdb853ae9e3042c2c35b6c431bdb83c8ab680b62`.
+- All four worktrees (main checkout, `agent-ab98b862198d0def8`, `agent-ad117dd346d6ff9f1`/`loop2-base`, `controlled-integration`) match expected branch/HEAD/status exactly.
+- The main checkout's uncommitted `src/api/auth.js` modification is confirmed still present, unchanged, and uncommitted — contains only the operator-allowlist comment and email addition, no secrets.
+- All four reports (three loop reports + this integration report) confirmed present.
+
+**Phase 2 — rollback correction applied:** §8's post-push rollback command was corrected from the erroneous `git revert --no-edit f1fcf04..HEAD` (which would only have reverted the report commit `fdb853a`, not the actual Loop 1/2/2.1 content) to the correct full range `c38267a..fdb853a`, with an explanation of why the range boundary matters. See §8 above for the corrected text.
+
+**Browser verification — still blocked, for two independent reasons:**
+1. **No browser-automation tool is available** in this task's toolset (confirmed via tool search — only Figma-specific design tools and a non-interactive `WebFetch` are available; neither can drive a local authenticated dev session).
+2. **No usable credential path exists**, independent of tooling: the real operator's password is not accessible to this task; the dedicated test-operator account's credentials exist in `.env.local`, but that account is deliberately **not** authorized on the integrated `master` (the `auth.js` change granting it access was excluded from this integration per the Option B decision) — so even with browser-automation tooling, that account could not log in against this specific build. Per this task's explicit constraints ("do not authorize the test operator in production," "do not use the Supabase service-role key for authentication"), no substitute credential path was attempted.
+
+A Workbench dev server was found already running (ports 5174/3001), but it was confirmed to be serving the **main checkout** on branch `feat/workbench-nav-loop-1` — a different, older commit than the integrated `master` under review — and was not used for this verification for that reason as well as the credential gap above.
+
+**No production mutation occurred** — no browser session was opened, no requests were made against the live Workbench backend or Supabase during this closure attempt.
+
+## 11. Verdict
+
+**INTEGRATED LOCALLY — BROWSER VERIFICATION BLOCKED** *(unchanged from initial integration; re-confirmed after a dedicated closure attempt)*
+
+All Git-mechanical integration steps succeeded cleanly and remain intact on re-verification: fast-forward-only merge with zero conflicts, 239/239 tests passing both before and after integration, clean production build, zero secrets in the delta, all reports present and correctly positioned, and the Option B decision honored exactly throughout — including through this follow-up closure attempt, which confirmed the main checkout's uncommitted `auth.js` change remains untouched. The rollback documentation defect identified in this closure task has been corrected (§8). The sole open item remains authenticated browser verification, now confirmed blocked for two independent, structural reasons (no automation tooling, no usable non-service-role credential authorized against this specific build) rather than one — this task correctly refuses to fabricate a verification result or substitute an out-of-scope credential path. **Push readiness is unchanged: this integration is not yet ready for `git push origin master` until a human operator (with real credentials, in a real browser) completes the required verification scenarios, or a future task is explicitly given a legitimate credential path (e.g. Option A re-decided, or a documented local-auth mechanism) to do so on its behalf.**
