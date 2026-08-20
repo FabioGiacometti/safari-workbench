@@ -233,6 +233,22 @@ export function EventDetail({ eventSummary, onBack, onRefresh }) {
     setBusy(false); onRefresh()
   }
 
+  async function doHide() {
+    setBusy(true); setMsg(null)
+    const r = await adminFetch(`/${event.id}/hide`, { method: 'POST' })
+    if (r.ok) { setEvent(r.event); setMsg('Oculto.') }
+    else setMsg(`Error: ${r.error}`)
+    setBusy(false); onRefresh()
+  }
+
+  async function doUnhide() {
+    setBusy(true); setMsg(null)
+    const r = await adminFetch(`/${event.id}/unhide`, { method: 'POST' })
+    if (r.ok) { setEvent(r.event); setMsg('Visible de nuevo.') }
+    else setMsg(`Error: ${r.error}`)
+    setBusy(false); onRefresh()
+  }
+
   if (loading) return <div className="p-4 text-xs text-gray-400">Cargando…</div>
   if (!event)  return <div className="p-4 text-xs text-red-500">Evento no encontrado</div>
 
@@ -242,8 +258,11 @@ export function EventDetail({ eventSummary, onBack, onRefresh }) {
     <div className="p-4 text-xs overflow-y-auto">
       <button onClick={onBack} className="text-blue-500 hover:text-blue-700 mb-3 text-[11px]">← Volver</button>
 
-      <div className="flex items-center gap-2 mb-3">
+      <div className="flex items-center gap-2 mb-3 flex-wrap">
         <span className={`px-2 py-0.5 rounded font-semibold text-[10px] ${statusBadge(event.status)}`}>{event.status}</span>
+        {event.hidden_at && (
+          <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-gray-200 text-gray-600">Oculto</span>
+        )}
         <h2 className="font-bold text-gray-900">{event.title}</h2>
       </div>
 
@@ -288,6 +307,18 @@ export function EventDetail({ eventSummary, onBack, onRefresh }) {
               {busy ? 'Cancelando…' : 'Cancelar evento'}
             </button>
           </div>
+        )}
+        {/* Visibility — independent of status; not a lifecycle transition. */}
+        {event.hidden_at ? (
+          <button onClick={doUnhide} disabled={busy}
+            className="px-3 py-1.5 border border-gray-300 rounded text-xs hover:border-gray-400 disabled:opacity-40 w-fit">
+            {busy ? 'Restaurando…' : 'Volver a mostrar'}
+          </button>
+        ) : (
+          <button onClick={doHide} disabled={busy}
+            className="px-3 py-1.5 border border-gray-300 rounded text-xs hover:border-gray-400 disabled:opacity-40 w-fit">
+            {busy ? 'Ocultando…' : 'Ocultar'}
+          </button>
         )}
       </div>
 

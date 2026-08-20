@@ -121,7 +121,7 @@ export function isManualEvent(event) {
 const LIST_COLUMNS = [
   'id', 'title', 'status', 'provider', 'year', 'month', 'day', 'start_time',
   'venue_id', 'venue_name', 'city', 'region',
-  'media', 'ticket_url', 'source_url',
+  'media', 'ticket_url', 'source_url', 'hidden_at',
   'created_by', 'published_by', 'cancelled_by',
 ].join(', ')
 
@@ -133,6 +133,7 @@ const UUID_RE            = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const VALID_ORIGIN       = ['all', 'manual', 'provider']
 const VALID_TEMPORAL     = ['all', 'upcoming', 'past']
 const VALID_SORT         = ['date_asc', 'date_desc']
+const VALID_VISIBILITY   = ['all', 'visible', 'hidden']
 const MAX_SEARCH_LEN     = 100
 const MAX_PROVIDER_LEN   = 50
 const MAX_CITY_LEN       = 100
@@ -173,9 +174,10 @@ export function parseDateParam(raw) {
 export function parseListQuery(q) {
   q = q ?? {}
 
-  const origin   = VALID_ORIGIN.includes(q.origin) ? q.origin : 'all'
-  const temporal = VALID_TEMPORAL.includes(q.temporal) ? q.temporal : 'upcoming'
-  const sort     = VALID_SORT.includes(q.sort) ? q.sort : 'date_asc'
+  const origin     = VALID_ORIGIN.includes(q.origin) ? q.origin : 'all'
+  const temporal   = VALID_TEMPORAL.includes(q.temporal) ? q.temporal : 'upcoming'
+  const sort       = VALID_SORT.includes(q.sort) ? q.sort : 'date_asc'
+  const visibility = VALID_VISIBILITY.includes(q.visibility) ? q.visibility : 'all'
 
   const search   = (q.search ?? '').trim().slice(0, MAX_SEARCH_LEN)
   const provider = (q.provider ?? '').trim().slice(0, MAX_PROVIDER_LEN)
@@ -206,7 +208,7 @@ export function parseListQuery(q) {
   const dateFrom = parseDateParam(q.date_from)
   const dateTo   = parseDateParam(q.date_to)
 
-  return { origin, temporal, sort, search, provider, city, venueId, status, limit, offset, dateFrom, dateTo }
+  return { origin, temporal, sort, search, provider, city, venueId, status, visibility, limit, offset, dateFrom, dateTo }
 }
 
 // Escapes PostgREST ilike wildcards in a user-supplied search term so `%`/`_`
@@ -224,7 +226,7 @@ export function escapeIlike(term) {
 // options always reflect "what's available under the current scope", not
 // "what's available globally regardless of scope".
 function applySharedFilters(query, parsed, skip = {}) {
-  const { origin, temporal, provider, city, venueId, status, search, dateFrom, dateTo } = parsed
+  const { origin, temporal, provider, city, venueId, status, visibility, search, dateFrom, dateTo } = parsed
 
   if (!skip.origin) {
     if (origin === 'manual')   query = query.eq('provider', 'manual')
@@ -234,6 +236,8 @@ function applySharedFilters(query, parsed, skip = {}) {
   if (!skip.venue && venueId)     query = query.eq('venue_id', venueId)
   if (!skip.city && city)         query = query.ilike('city', `%${city}%`)
   if (!skip.status && status)     query = status === 'none' ? query.is('status', null) : query.eq('status', status)
+  if (!skip.visibility && visibility === 'visible') query = query.is('hidden_at', null)
+  if (!skip.visibility && visibility === 'hidden')  query = query.not('hidden_at', 'is', null)
   if (!skip.search && search)     query = query.ilike('title', `%${escapeIlike(search)}%`)
 
   if (!skip.temporal) {
@@ -571,6 +575,71 @@ export async function cancel(req, res, user, id) {
 
   await auditEvent(db, id, user.email, 'event_cancelled',
     { status: 'published' }, { status: 'cancelled', cancelled_by: user.email, reason })
+
+  res.status(200).json({ ok: true, event: data })
+}
+
+// ─── visibility: hide / unhide ──────────────────────────────────────────────
+//
+// Operator-controlled editorial visibility override (Loop 1). Independent of
+// `status` (draft/published/cancelled) by design — hiding is not cancelling,
+// and applies identically to manual AND provider-sourced events, unlike
+// update/publish/cancel/audit above, which are deliberately manual-only.
+// This is why hide/unhide do NOT use the `id.startsWith('manual-')` guard
+// those routes use: visibility is not scoped to event origin.
+//
+// Idempotent: hiding an already-hidden event or unhiding an already-visible
+// event is a no-op success, not an error — the operator's intent ("this
+// should be hidden" / "this should be visible") is already satisfied.
+
+export async function hide(req, res, user, id) {
+  const db = getAdminClient()
+  const existing = await fetchEvent(db, id)
+  if (!existing) return notFound(res)
+
+  if (existing.hidden_at) {
+    // Already hidden — idempotent no-op, no redundant write or audit row.
+    return res.status(200).json({ ok: true, event: existing })
+  }
+
+  const hidden_at = new Date().toISOString()
+  const { data, error } = await db
+    .from('events')
+    .update({ hidden_at })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) return serverError(res, 'event hide failed', error)
+
+  await auditEvent(db, id, user.email, 'event_hidden',
+    { hidden_at: null }, { hidden_at })
+
+  res.status(200).json({ ok: true, event: data })
+}
+
+export async function unhide(req, res, user, id) {
+  const db = getAdminClient()
+  const existing = await fetchEvent(db, id)
+  if (!existing) return notFound(res)
+
+  if (!existing.hidden_at) {
+    // Already visible — idempotent no-op.
+    return res.status(200).json({ ok: true, event: existing })
+  }
+
+  const previousHiddenAt = existing.hidden_at
+  const { data, error } = await db
+    .from('events')
+    .update({ hidden_at: null })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) return serverError(res, 'event unhide failed', error)
+
+  await auditEvent(db, id, user.email, 'event_unhidden',
+    { hidden_at: previousHiddenAt }, { hidden_at: null })
 
   res.status(200).json({ ok: true, event: data })
 }

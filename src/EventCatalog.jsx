@@ -60,6 +60,15 @@ const STATUS_OPTIONS = [
   { value: 'none',      label: 'Sin estado editorial' },
 ]
 
+// Visibility is a fixed, 3-value vocabulary — unlike providers (unbounded,
+// discovered via the facets endpoint), it never needs a live count query.
+// Loop 1 — Operator-controlled Hide/Unhide.
+const VISIBILITY_OPTIONS = [
+  { value: 'all',     label: 'Todos' },
+  { value: 'visible', label: 'Visibles' },
+  { value: 'hidden',  label: 'Ocultos' },
+]
+
 // Display-label prettification only — never a source of truth for which
 // providers exist (that's now the backend facets endpoint's job — see
 // fetchFacets below — following the same "don't hardcode existence, only
@@ -196,6 +205,15 @@ function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoadin
       </select>
 
       <select
+        value={filters.visibility ?? 'all'}
+        onChange={e => onChange({ visibility: e.target.value })}
+        className="text-xs border border-gray-300 rounded px-2 py-1.5"
+        title="Visibilidad"
+      >
+        {VISIBILITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+
+      <select
         value={filters.temporal}
         onChange={e => onChange({ temporal: e.target.value })}
         className="text-xs border border-gray-300 rounded px-2 py-1.5"
@@ -245,6 +263,9 @@ function ActiveFilterChips({ filters, venueLabel }) {
   if (filters.origin !== 'all') chips.push(`origen: ${ORIGIN_OPTIONS.find(o => o.value === filters.origin)?.label}`)
   if (filters.provider) chips.push(`proveedor: ${providerLabel(filters.provider)}`)
   if (filters.status)   chips.push(`estado: ${statusLabel(filters.status)}`)
+  if (filters.visibility && filters.visibility !== 'all') {
+    chips.push(`visibilidad: ${VISIBILITY_OPTIONS.find(o => o.value === filters.visibility)?.label}`)
+  }
   if (filters.temporal !== 'upcoming') chips.push(TEMPORAL_OPTIONS.find(o => o.value === filters.temporal)?.label)
   if (filters.date_from) chips.push(`desde ${filters.date_from}`)
   if (filters.date_to)   chips.push(`hasta ${filters.date_to}`)
@@ -288,6 +309,9 @@ function EventRow({ event, onSelect, selected }) {
             {event.status ?? 'draft'}
           </span>
         )}
+        {event.hidden_at && (
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-200 text-gray-600">Oculto</span>
+        )}
         <span className="font-semibold text-gray-900 truncate flex-1">{event.title}</span>
       </div>
       <div className="text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
@@ -318,10 +342,35 @@ function extractionMetaSummary(meta) {
   return { extractor_version, extracted_at, confidence, low_confidence_fields }
 }
 
-function ProviderEventDetail({ event, onBack }) {
+function ProviderEventDetail({ event, onBack, onRefresh }) {
   const [showRaw, setShowRaw] = useState(false)
-  const dateStr = fmtDate(event.year, event.month, event.day)
-  const metaSummary = extractionMetaSummary(event.extraction_meta)
+  const [current, setCurrent] = useState(event)
+  const [busy, setBusy]       = useState(false)
+  const [msg, setMsg]         = useState(null)
+  const dateStr = fmtDate(current.year, current.month, current.day)
+  const metaSummary = extractionMetaSummary(current.extraction_meta)
+
+  // Visibility (hide/unhide) is the ONE mutation allowed on a provider-owned
+  // event — everything else in this component stays read-only, per Loop 1's
+  // explicit scope: this is an editorial override, not provider-field
+  // editing. onRefresh() keeps the catalog list's "Oculto" badge in sync;
+  // local state keeps this detail panel's own badge/button in sync without
+  // a redundant re-fetch of the whole event.
+  async function doHide() {
+    setBusy(true); setMsg(null)
+    const r = await adminFetch(`/${current.id}/hide`, { method: 'POST' })
+    if (r.ok) { setCurrent(r.event); setMsg('Oculto.'); onRefresh?.() }
+    else setMsg(`Error: ${r.error}`)
+    setBusy(false)
+  }
+
+  async function doUnhide() {
+    setBusy(true); setMsg(null)
+    const r = await adminFetch(`/${current.id}/unhide`, { method: 'POST' })
+    if (r.ok) { setCurrent(r.event); setMsg('Visible de nuevo.'); onRefresh?.() }
+    else setMsg(`Error: ${r.error}`)
+    setBusy(false)
+  }
 
   return (
     <div className="p-4 text-xs overflow-y-auto">
@@ -329,44 +378,63 @@ function ProviderEventDetail({ event, onBack }) {
 
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-sky-100 text-sky-700">
-          {providerLabel(event.provider)}
+          {providerLabel(current.provider)}
         </span>
-        <h2 className="font-bold text-gray-900">{event.title}</h2>
+        {current.hidden_at && (
+          <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-gray-200 text-gray-600">Oculto</span>
+        )}
+        <h2 className="font-bold text-gray-900">{current.title}</h2>
       </div>
 
       <div className="mb-3 px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded text-[11px] text-gray-500">
         Evento administrado por proveedor — solo lectura en Workbench.
       </div>
 
-      <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
-        <span><strong>ID:</strong> <span className="font-mono">{event.id}</span></span>
-        <span><strong>Proveedor:</strong> {providerLabel(event.provider)}</span>
-        <span><strong>Venue:</strong> {event.venue_name ?? '—'}</span>
-        <span><strong>Fecha:</strong> {dateStr}{event.start_time ? ` ${event.start_time}` : ''}</span>
-        <span><strong>Ciudad:</strong> {event.city ?? '—'}</span>
-        <span><strong>Coords:</strong> {event.effective_lat?.toFixed?.(4) ?? event.lat?.toFixed?.(4) ?? '—'}, {event.effective_lng?.toFixed?.(4) ?? event.lng?.toFixed?.(4) ?? '—'}</span>
-        {event.artist_name && <span><strong>Artista:</strong> {event.artist_name}</span>}
-        {event.category && <span><strong>Categoría:</strong> {event.category}</span>}
-        {event.sale_status && <span><strong>Estado de venta:</strong> {event.sale_status}</span>}
-        {event.dedup_key && <span className="col-span-2"><strong>Dedup key:</strong> <span className="font-mono text-[10px]">{event.dedup_key}</span></span>}
+      {msg && <p className="mb-3 text-[11px] text-blue-700 bg-blue-50 px-2 py-1 rounded">{msg}</p>}
+
+      <div className="mb-4">
+        {current.hidden_at ? (
+          <button onClick={doUnhide} disabled={busy}
+            className="px-3 py-1.5 border border-gray-300 rounded text-xs hover:border-gray-400 disabled:opacity-40 w-fit">
+            {busy ? 'Restaurando…' : 'Volver a mostrar'}
+          </button>
+        ) : (
+          <button onClick={doHide} disabled={busy}
+            className="px-3 py-1.5 border border-gray-300 rounded text-xs hover:border-gray-400 disabled:opacity-40 w-fit">
+            {busy ? 'Ocultando…' : 'Ocultar'}
+          </button>
+        )}
       </div>
 
-      {event.description && (
+      <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
+        <span><strong>ID:</strong> <span className="font-mono">{current.id}</span></span>
+        <span><strong>Proveedor:</strong> {providerLabel(current.provider)}</span>
+        <span><strong>Venue:</strong> {current.venue_name ?? '—'}</span>
+        <span><strong>Fecha:</strong> {dateStr}{current.start_time ? ` ${current.start_time}` : ''}</span>
+        <span><strong>Ciudad:</strong> {current.city ?? '—'}</span>
+        <span><strong>Coords:</strong> {current.effective_lat?.toFixed?.(4) ?? current.lat?.toFixed?.(4) ?? '—'}, {current.effective_lng?.toFixed?.(4) ?? current.lng?.toFixed?.(4) ?? '—'}</span>
+        {current.artist_name && <span><strong>Artista:</strong> {current.artist_name}</span>}
+        {current.category && <span><strong>Categoría:</strong> {current.category}</span>}
+        {current.sale_status && <span><strong>Estado de venta:</strong> {current.sale_status}</span>}
+        {current.dedup_key && <span className="col-span-2"><strong>Dedup key:</strong> <span className="font-mono text-[10px]">{current.dedup_key}</span></span>}
+      </div>
+
+      {current.description && (
         <div className="mb-3">
           <p className="text-[10px] font-semibold text-gray-400 uppercase mb-1">Descripción</p>
-          <p className="text-gray-700">{event.description}</p>
+          <p className="text-gray-700">{current.description}</p>
         </div>
       )}
 
       <div className="flex flex-wrap gap-2 mb-4">
-        {event.ticket_url && (
-          <a href={event.ticket_url} target="_blank" rel="noreferrer"
+        {current.ticket_url && (
+          <a href={current.ticket_url} target="_blank" rel="noreferrer"
              className="px-2.5 py-1 border border-gray-300 rounded text-[11px] hover:border-gray-400">
             Ver tickets ↗
           </a>
         )}
-        {event.source_url && (
-          <a href={event.source_url} target="_blank" rel="noreferrer"
+        {current.source_url && (
+          <a href={current.source_url} target="_blank" rel="noreferrer"
              className="px-2.5 py-1 border border-gray-300 rounded text-[11px] hover:border-gray-400">
             URL de origen ↗
           </a>
@@ -389,7 +457,7 @@ function ProviderEventDetail({ event, onBack }) {
           </button>
           {showRaw && (
             <pre className="mt-1 p-2 bg-gray-50 border border-gray-200 rounded text-[10px] overflow-x-auto">
-              {JSON.stringify(event.extraction_meta, null, 2)}
+              {JSON.stringify(current.extraction_meta, null, 2)}
             </pre>
           )}
         </div>
@@ -441,7 +509,7 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
   if (isManualEvent(event)) {
     return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} />
   }
-  return <ProviderEventDetail event={event} onBack={onBack} />
+  return <ProviderEventDetail event={event} onBack={onBack} onRefresh={onRefresh} />
 }
 
 // ─── Root: EventCatalog ──────────────────────────────────────────────────────
@@ -471,12 +539,13 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   const [refreshKey, setRefreshKey] = useState(0)
 
   const selectedId = filters.event
-  const provider = filters.provider ?? null
-  const status   = filters.status ?? null
-  const sort     = filters.sort ?? 'date_asc'
+  const provider   = filters.provider ?? null
+  const status     = filters.status ?? null
+  const visibility = filters.visibility ?? 'all'
+  const sort       = filters.sort ?? 'date_asc'
 
   // Reset to page 0 whenever a filter that changes the result set changes.
-  useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, sort])
+  useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, visibility, sort])
 
   const load = useCallback(() => {
     setLoading(true); setError(null)
@@ -490,6 +559,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
     // toolbar's disabled provider <select> already implies visually.
     if (provider && filters.origin !== 'manual') params.set('provider', provider)
     if (status) params.set('status', status)
+    if (visibility !== 'all') params.set('visibility', visibility)
     if (filters.search) params.set('search', filters.search)
     if (filters.venue) params.set('venue_id', filters.venue)
     if (filters.temporal) params.set('temporal', filters.temporal)
@@ -507,7 +577,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
       })
       .catch(err => setError(err.message))
       .finally(() => setLoading(false))
-  }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, sort, page, refreshKey])
+  }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, visibility, sort, page, refreshKey])
 
   useEffect(() => { load() }, [load])
 
@@ -591,7 +661,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
       </div>
 
       <Toolbar
-        filters={{ ...filters, provider, status, sort }}
+        filters={{ ...filters, provider, status, visibility, sort }}
         onChange={patch => updateFilters(patch)}
         providerFacets={providerFacets}
         statusFacets={statusFacets}
@@ -599,7 +669,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
         venueLabel={venueLabel}
         onClearVenue={() => updateFilters({ venue: null })}
       />
-      <ActiveFilterChips filters={{ ...filters, provider, status }} venueLabel={venueLabel} />
+      <ActiveFilterChips filters={{ ...filters, provider, status, visibility }} venueLabel={venueLabel} />
 
       <div className="flex-1 overflow-y-auto">
         {loading && <p className="text-xs text-gray-400 p-4">Cargando eventos…</p>}
@@ -616,6 +686,7 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
               const activeFilters = []
               if (provider) activeFilters.push(`proveedor "${providerLabel(provider)}"`)
               if (status)   activeFilters.push(`estado "${statusLabel(status)}"`)
+              if (visibility !== 'all') activeFilters.push(`visibilidad "${VISIBILITY_OPTIONS.find(o => o.value === visibility)?.label}"`)
               if (filters.search) activeFilters.push(`título "${filters.search}"`)
               if (filters.venue)  activeFilters.push('el venue seleccionado')
               if (filters.date_from || filters.date_to) activeFilters.push('el rango de fechas')

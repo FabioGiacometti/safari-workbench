@@ -65,10 +65,11 @@ export function groupMeta(id) {
 // Two query contracts exist today, each scoped to its own section so they
 // never collide:
 //   - 'reglas'       → ?rule=<ruleId>                         (canonical-rule deep link, pre-existing)
-//   - 'crear-evento' → ?venue=&origin=&provider=&status=&search=&event=&temporal=&date_from=&date_to=&sort=
+//   - 'crear-evento' → ?venue=&origin=&provider=&status=&visibility=&search=&event=&temporal=&date_from=&date_to=&sort=
 //     (Event catalog state — venue/origin/search/event/temporal/date_from/date_to from Loop 2;
 //     provider/status/sort added in Loop 2.1 — see the corrective report for why they were
-//     missing from Loop 2's URL contract.)
+//     missing from Loop 2's URL contract; visibility added in Loop 1 (Event
+//     Administration) for the hide/unhide filter.)
 // Every other section ignores query params entirely.
 //
 // Parameter serialization order in buildHash() is fixed by
@@ -87,6 +88,7 @@ const EVENT_CATALOG_PARAM_DEFAULTS = {
   origin:   'all',  // 'all' | 'manual' | 'provider'
   provider: null,   // specific provider slug (e.g. 'ticketmaster') — Loop 2.1
   status:   null,   // 'draft' | 'published' | 'cancelled' | 'none' — Loop 2.1
+  visibility: 'all', // 'all' | 'visible' | 'hidden' — Loop 1 (Event Administration)
   search:   '',     // title search
   event:    null,   // selected event id (detail panel)
   temporal: 'upcoming', // 'all' | 'upcoming' | 'past'
@@ -95,10 +97,11 @@ const EVENT_CATALOG_PARAM_DEFAULTS = {
   sort:     'date_asc', // 'date_asc' | 'date_desc' — Loop 2.1
 }
 
-const VALID_ORIGIN_VALUES   = new Set(['all', 'manual', 'provider'])
-const VALID_TEMPORAL_VALUES = new Set(['all', 'upcoming', 'past'])
-const VALID_SORT_VALUES     = new Set(['date_asc', 'date_desc'])
-const VALID_STATUS_VALUES   = new Set(['draft', 'published', 'cancelled', 'none'])
+const VALID_ORIGIN_VALUES     = new Set(['all', 'manual', 'provider'])
+const VALID_TEMPORAL_VALUES   = new Set(['all', 'upcoming', 'past'])
+const VALID_SORT_VALUES       = new Set(['date_asc', 'date_desc'])
+const VALID_STATUS_VALUES     = new Set(['draft', 'published', 'cancelled', 'none'])
+const VALID_VISIBILITY_VALUES = new Set(['all', 'visible', 'hidden'])
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 // Provider is intentionally NOT validated against a fixed enum here — the
@@ -120,8 +123,9 @@ function sanitizeEventCatalogParams(params) {
   const rawOrigin   = params.get('origin')
   const rawTemporal = params.get('temporal')
   const rawSort     = params.get('sort')
-  const rawStatus   = params.get('status')
-  const rawProvider = params.get('provider')
+  const rawStatus     = params.get('status')
+  const rawProvider   = params.get('provider')
+  const rawVisibility = params.get('visibility')
   const rawDateFrom = params.get('date_from') || ''
   const rawDateTo   = params.get('date_to') || ''
 
@@ -132,6 +136,7 @@ function sanitizeEventCatalogParams(params) {
     origin:   VALID_ORIGIN_VALUES.has(rawOrigin) ? rawOrigin : EVENT_CATALOG_PARAM_DEFAULTS.origin,
     provider: sanitizeProviderParam(rawProvider),
     status:   VALID_STATUS_VALUES.has(rawStatus) ? rawStatus : null,
+    visibility: VALID_VISIBILITY_VALUES.has(rawVisibility) ? rawVisibility : EVENT_CATALOG_PARAM_DEFAULTS.visibility,
     temporal: VALID_TEMPORAL_VALUES.has(rawTemporal) ? rawTemporal : EVENT_CATALOG_PARAM_DEFAULTS.temporal,
     date_from: DATE_RE.test(rawDateFrom) ? rawDateFrom : '',
     date_to:   DATE_RE.test(rawDateTo)   ? rawDateTo   : '',
