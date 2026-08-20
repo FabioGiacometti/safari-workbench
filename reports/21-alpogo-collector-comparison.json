@@ -1,0 +1,370 @@
+{
+  "loop": "alpogo-full-scroll-collector",
+  "generated_at": "2026-07-24T17:52:41.983Z",
+  "repository": "safari",
+  "worktree_branch": "feat/alpogo-full-scroll-collector",
+  "wrapapi": {
+    "total_raw_rows": 40,
+    "valid_unique_events": 23,
+    "duration_ms": 1801
+  },
+  "browser": {
+    "ok": true,
+    "reason": null,
+    "total_raw_rows": 549,
+    "valid_unique_events": 549,
+    "duration_ms": 91999,
+    "stats": {
+      "dom_cards_observed": 574,
+      "unique_identifiers": 549,
+      "valid_events": 549,
+      "placeholders_rejected": 0,
+      "duplicates_removed": 12,
+      "scroll_iterations": 49,
+      "consecutive_stable_at_completion": 3,
+      "rejections": {
+        "missing_title": 0,
+        "missing_link_or_identity": 0,
+        "missing_date": 0,
+        "placeholder": 0,
+        "malformed": 0,
+        "duplicate": 12
+      }
+    },
+    "bot_protection_encountered": false,
+    "scroll_reached_stable_endpoint": true,
+    "intermittent_failures": false
+  },
+  "comparison": {
+    "events_only_in_wrapapi": 0,
+    "events_only_in_browser": 526,
+    "events_in_both": 23,
+    "id_mismatches": 0
+  },
+  "la_cupula": {
+    "chazarreta_in_wrapapi": false,
+    "chazarreta_in_browser": true,
+    "other_cupula_events_wrapapi": [],
+    "other_cupula_events_browser": []
+  },
+  "cordoba_coverage": {
+    "wrapapi_cordoba_event_count": 13,
+    "browser_cordoba_event_count": 198
+  },
+  "samples": {
+    "only_in_browser_sample_first_15": [
+      {
+        "id": "alpogo-ok-piramides-las-tussi-marcos-gaba-en-burzaco-tio-bizarro-viernes-24-07",
+        "artista": "OK PIRÁMIDES-LAS TUSSI-MARCOS GABA EN BURZACO",
+        "venue": "Tio Bizarro",
+        "localidad": "Burzaco",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-charly-garcia-casa-astral-viernes-24-07",
+        "artista": "MUSICA A CIEGAS - CHARLY GARCIA",
+        "venue": "Casa Astral",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-caro-y-la-manija-en-feliza-feliza-viernes-24-07",
+        "artista": "Caro y La manija en Feliza",
+        "venue": "Feliza",
+        "localidad": "Buenos Aires",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-senales-tributo-a-callejeros-bruto-jolgorio-homenaje-a-guasones-lomas-de-zamora-viernes-24-07",
+        "artista": "Señales Tributo a Callejeros - Bruto Jolgorio Homenaje a Guasones - Lomas de Zamora",
+        "venue": null,
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-odr-y-sistema-diez-presentando-split-vade-music-bar-viernes-24-07",
+        "artista": "ODR y SISTEMA DIEZ presentando Split",
+        "venue": "Vade Music Bar",
+        "localidad": "Moron",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-pappo-s-blues-por-luis-robinson-viernes-24-07",
+        "artista": "Pappo´s Blues por Luis Robinson",
+        "venue": null,
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-hugo-bistolfi-en-rio-gallegos-viernes-24-07",
+        "artista": "HUGO BISTOLFI - en RIO GALLEGOS",
+        "venue": null,
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-picante-club-cc-bula-viernes-24-07",
+        "artista": "Picante Club",
+        "venue": "CC Bula",
+        "localidad": "CABA",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-tool-casa-astral-viernes-24-07",
+        "artista": "MUSICA A CIEGAS - TOOL",
+        "venue": "Casa Astral",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-festival-bandas-tributo-rock-nacional-viernes-24-de-jul-studio-theater-studio-theater-viernes-24-07",
+        "artista": "Festival Bandas Tributo Rock Nacional Viernes 24 de Jul Studio Theater",
+        "venue": "Studio Theater",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-festival-bandas-tributo-rock-nacional-viernes-24-de-jul-studio-theater-free-studio-theater-viernes-24-07",
+        "artista": "Festival Bandas Tributo Rock Nacional Viernes 24 de Jul Studio Theater - free",
+        "venue": "Studio Theater",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-the-wor-t-party-in-america-x-limbo-pop-zen-disco-viernes-24-07",
+        "artista": "The Wor$t Party In America x Limbo Pop",
+        "venue": "Zen Disco",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-parasitas-fest-2x1-club-paraguay-guemes-viernes-24-07",
+        "artista": "Parasitas Fest - 2x1",
+        "venue": "Club Paraguay Guemes",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-absurdance-24-07-pez-volcan-viernes-24-07",
+        "artista": "ABSURDANCE 24/07",
+        "venue": "Pez Volcán",
+        "localidad": "Córdoba",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-cerounno-vinyltracker-en-uniclub-uniclub-viernes-24-07",
+        "artista": "CEROUNNO & VINYLTRACKER en UNICLUB",
+        "venue": "Uniclub",
+        "localidad": "CABA",
+        "fecha": "Viernes 24/07"
+      }
+    ],
+    "cordoba_only_in_browser_count": 189,
+    "cordoba_only_in_browser_sample_first_20": [
+      {
+        "id": "alpogo-musica-a-ciegas-charly-garcia-casa-astral-viernes-24-07",
+        "artista": "MUSICA A CIEGAS - CHARLY GARCIA",
+        "venue": "Casa Astral",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-tool-casa-astral-viernes-24-07",
+        "artista": "MUSICA A CIEGAS - TOOL",
+        "venue": "Casa Astral",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-festival-bandas-tributo-rock-nacional-viernes-24-de-jul-studio-theater-studio-theater-viernes-24-07",
+        "artista": "Festival Bandas Tributo Rock Nacional Viernes 24 de Jul Studio Theater",
+        "venue": "Studio Theater",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-festival-bandas-tributo-rock-nacional-viernes-24-de-jul-studio-theater-free-studio-theater-viernes-24-07",
+        "artista": "Festival Bandas Tributo Rock Nacional Viernes 24 de Jul Studio Theater - free",
+        "venue": "Studio Theater",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-the-wor-t-party-in-america-x-limbo-pop-zen-disco-viernes-24-07",
+        "artista": "The Wor$t Party In America x Limbo Pop",
+        "venue": "Zen Disco",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-parasitas-fest-2x1-club-paraguay-guemes-viernes-24-07",
+        "artista": "Parasitas Fest - 2x1",
+        "venue": "Club Paraguay Guemes",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-absurdance-24-07-pez-volcan-viernes-24-07",
+        "artista": "ABSURDANCE 24/07",
+        "venue": "Pez Volcán",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-parasitas-fest-club-paraguay-guemes-viernes-24-07",
+        "artista": "Parásitas Fest",
+        "venue": "Club Paraguay Guemes",
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "id": "alpogo-gustavo-chazarreta-la-cupula-espacio-cultural-sabado-25-07",
+        "artista": "Gustavo Chazarreta",
+        "venue": "La Cúpula Espacio Cultural",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-the-beatles-casa-astral-sabado-25-07",
+        "artista": "MUSICA A CIEGAS - THE BEATLES",
+        "venue": "Casa Astral",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-chelovecos-nadar-de-noche-estacion-sur-pez-volcan-sabado-25-07",
+        "artista": "Chelovecos + Nadar de noche + Estación sur",
+        "venue": "Pez Volcán",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-el-negro-gamboa-y-los-luigitons-en-cordoba-petalos-de-sol-sabado-25-07",
+        "artista": "El Negro Gamboa y Los Luigitons en Córdoba",
+        "venue": "Pétalos de Sol",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-el-principio-de-arquimedes-teatro-maria-castana-sabado-25-07",
+        "artista": "El principio de Arquímedes",
+        "venue": "Teatro Maria Castaña",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-beatles-jazz-en-medio-tono-medio-tono-club-de-musica-sabado-25-07",
+        "artista": "Beatles Jazz en Medio Tono",
+        "venue": "Medio Tono Club de Música",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-trasnoche-paranormal-en-cordoba-sindicato-de-maravillas-sabado-25-07",
+        "artista": "Trasnoche paranormal en Cordoba",
+        "venue": "Sindicato de Maravillas",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-pink-floyd-casa-astral-sabado-25-07",
+        "artista": "MUSICA A CIEGAS - PINK FLOYD",
+        "venue": "Casa Astral",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-zen-disco-sab-25-jul-dia-del-amigo-zen-disco-sabado-25-07",
+        "artista": "ZEN DISCO | SAB 25 JUL - DIA DEL AMIGO",
+        "venue": "Zen Disco",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-estimufiesta-casa-babylon-sabado-25-07",
+        "artista": "EstimuFiesta",
+        "venue": "Casa Babylon",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-musica-a-ciegas-radiohead-casa-astral-sabado-25-07",
+        "artista": "MUSICA A CIEGAS - RADIOHEAD",
+        "venue": "Casa Astral",
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "id": "alpogo-nacional-bear-disco-reapertura-990-arte-club-sabado-25-07",
+        "artista": "NACIONAL BEAR DISCO (REAPERTURA)",
+        "venue": "990 Arte Club",
+        "fecha": "Sabado 25/07"
+      }
+    ],
+    "missing_venue_in_browser_count": 110,
+    "missing_venue_in_browser_sample_first_15": [
+      {
+        "artista": "24/7: LADRÓN ESTAFADOR + DAS MERMAS + CIKES + BOUREAL + OTTO RANK",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "Noche de Flamenco - Emiliano Luna, Eugenio Romero y Manuel Sosa",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "Jimena Gonik en Lima: DJ Set en Banhmi",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "Señales Tributo a Callejeros - Bruto Jolgorio Homenaje a Guasones - Lomas de Zamora",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "Pappo´s Blues por Luis Robinson",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "HUGO BISTOLFI - en RIO GALLEGOS",
+        "localidad": null,
+        "fecha": "Viernes 24/07"
+      },
+      {
+        "artista": "25/7: KURÍ + GALES + DESAPARECERPORCOMPLETO + AFUERA NIEVA (la pampa) + EIN SOF",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "Mañas Ru Fino en Argentina",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "SOEMA MONTENEGRO & JUANITO EL CANTOR EN TUCUMÁN",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "Sentidos Latin Pop en MARIA MARIA",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "Dr Alvarez- Vuelve a Wegood",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "SEH – Siempre es Hoy | Tributo a Soda Stereo y Gustavo Cerati",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "ICONO CLUB",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "JINETES CROMADOS FEST",
+        "localidad": null,
+        "fecha": "Sabado 25/07"
+      },
+      {
+        "artista": "Jimena Gonik en Lima - Escucha Guiada en \"Los Silencios Cafe & Vinilos\"",
+        "localidad": null,
+        "fecha": "Domingo 26/07"
+      }
+    ]
+  },
+  "id_stability_check": {
+    "events_only_in_wrapapi": 0,
+    "pre_existing_production_ids_verified": 65,
+    "id_or_identity_mismatches_found": 0,
+    "note": "All 23 WrapAPI-visible events are a strict subset of the browser collector's 549 events, under identical normalizeAlpogoEvent()-derived ids. Verified separately against 65 pre-existing production event rows the browser collector would also produce: 0 id mismatches, 0 identity mismatches (raw_city/venue_fingerprint match exactly; apparent city differences in an earlier check were the post-pipeline canonicalized city column, not raw provenance)."
+  }
+}
