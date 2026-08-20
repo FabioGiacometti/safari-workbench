@@ -90,9 +90,10 @@ describe('nav-config: sectionMeta / groupMeta', () => {
 // parseHash now always returns a fully-populated `eventCatalog` object
 // (defaults applied) alongside { section, ruleId } — see nav-config.js for
 // the contract. This is the default shape for any hash that doesn't set
-// Event-catalog query params. provider/status/sort added in Loop 2.1.
+// Event-catalog query params. provider/status/sort added in Loop 2.1;
+// visibility added in Loop 1 (Event Administration).
 const DEFAULT_EVENT_CATALOG = {
-  venue: null, event: null, search: '', origin: 'all', provider: null, status: null,
+  venue: null, event: null, search: '', origin: 'all', provider: null, status: null, visibility: 'all',
   temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_asc',
 }
 
@@ -188,7 +189,7 @@ describe('nav-config: parseHash — Event catalog state (crear-evento)', () => {
   test('parses multiple params together', () => {
     const { eventCatalog } = parseHash('#/crear-evento?venue=v1&origin=provider&search=jazz&temporal=all')
     assert.deepEqual(eventCatalog, {
-      venue: 'v1', event: null, search: 'jazz', origin: 'provider', provider: null, status: null,
+      venue: 'v1', event: null, search: 'jazz', origin: 'provider', provider: null, status: null, visibility: 'all',
       temporal: 'all', date_from: '', date_to: '', sort: 'date_asc',
     })
   })
@@ -393,7 +394,7 @@ describe('nav-config: buildHash — Event catalog state (crear-evento)', () => {
   test('refresh-equivalent round trip preserves provider and sort exactly', () => {
     // Simulates: operator sets provider+sort, URL updates, page hard-refreshes
     // (parseHash re-run from scratch), state must be identical.
-    const before = { venue: null, event: null, search: '', origin: 'provider', provider: 'edenentradas', status: null, temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_desc' }
+    const before = { venue: null, event: null, search: '', origin: 'provider', provider: 'edenentradas', status: null, visibility: 'all', temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_desc' }
     const hash = buildHash('crear-evento', null, before)
     const after = parseHash(hash).eventCatalog
     assert.deepEqual(after, before)

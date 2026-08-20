@@ -21,6 +21,8 @@ import * as rules from './handlers/rules.js'
  *   POST   [id, 'publish']                            → events.publish
  *   POST   [id, 'cancel']                             → events.cancel
  *   GET    [id, 'audit']                              → events.audit
+ *   POST   [id, 'hide']                               → events.hide    (Loop 1 — manual AND provider events)
+ *   POST   [id, 'unhide']                             → events.unhide  (Loop 1 — manual AND provider events)
  *   GET    ['venues']                                 → venues.list
  *   POST   ['venues']                                 → venues.create
  *   GET    ['venues', 'search']                       → venues.search
@@ -244,6 +246,8 @@ export async function route(req, res, user, pathSegments) {
   if (action === 'publish' && method === 'POST') return events.publish(req, res, user, id)
   if (action === 'cancel'  && method === 'POST') return events.cancel(req, res, user, id)
   if (action === 'audit'   && method === 'GET')  return events.audit(req, res, user, id)
+  if (action === 'hide'    && method === 'POST') return events.hide(req, res, user, id)
+  if (action === 'unhide'  && method === 'POST') return events.unhide(req, res, user, id)
 
   return notFound(res)
 }
