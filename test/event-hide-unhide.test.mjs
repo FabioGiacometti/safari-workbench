@@ -136,7 +136,14 @@ describe('hide/unhide — LIVE integration (opt-in only)', { skip: !shouldRun },
     // safari repo's geo-remediation integration tests).
   })
 
-  test('authorized operator can hide a manual event', { skip: !hiddenAtColumnExists }, async () => {
+  test('authorized operator can hide a manual event', async (t) => {
+    // hiddenAtColumnExists is only known after before()'s async DB probe
+    // resolves — an object-literal { skip } option is evaluated when this
+    // test() call registers (synchronously, before before() has run), so it
+    // would always see the pre-probe initial value. t.skip() at the top of
+    // the test body is evaluated at RUN time instead, after before() has
+    // already completed — the correct place for a runtime-determined skip.
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const res = makeRes()
     await hide({}, res, { email: actor }, MANUAL_FIXTURE_ID)
     assert.equal(res.statusCode, 200)
@@ -144,7 +151,8 @@ describe('hide/unhide — LIVE integration (opt-in only)', { skip: !shouldRun },
     assert.ok(res.body.event.hidden_at, 'hidden_at should be set')
   })
 
-  test('authorized operator can hide a provider-sourced event', { skip: !hiddenAtColumnExists }, async () => {
+  test('authorized operator can hide a provider-sourced event', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const res = makeRes()
     await hide({}, res, { email: actor }, PROVIDER_FIXTURE_ID)
     assert.equal(res.statusCode, 200)
@@ -152,7 +160,8 @@ describe('hide/unhide — LIVE integration (opt-in only)', { skip: !shouldRun },
     assert.equal(res.body.event.provider, 'quality')
   })
 
-  test('hiding an already-hidden event is idempotent — no error, hidden_at unchanged', { skip: !hiddenAtColumnExists }, async () => {
+  test('hiding an already-hidden event is idempotent — no error, hidden_at unchanged', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const first = makeRes()
     await hide({}, first, { email: actor }, PROVIDER_FIXTURE_ID)
     const firstHiddenAt = first.body.event.hidden_at
@@ -163,27 +172,31 @@ describe('hide/unhide — LIVE integration (opt-in only)', { skip: !shouldRun },
     assert.equal(second.body.event.hidden_at, firstHiddenAt, 'hidden_at must not change on a redundant hide')
   })
 
-  test('unhide restores visibility on a manual event', { skip: !hiddenAtColumnExists }, async () => {
+  test('unhide restores visibility on a manual event', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const res = makeRes()
     await unhide({}, res, { email: actor }, MANUAL_FIXTURE_ID)
     assert.equal(res.statusCode, 200)
     assert.equal(res.body.event.hidden_at, null)
   })
 
-  test('unhiding an already-visible event is idempotent — no error', { skip: !hiddenAtColumnExists }, async () => {
+  test('unhiding an already-visible event is idempotent — no error', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const res = makeRes()
     await unhide({}, res, { email: actor }, MANUAL_FIXTURE_ID)
     assert.equal(res.statusCode, 200)
     assert.equal(res.body.event.hidden_at, null)
   })
 
-  test('hide/unhide on a nonexistent event fails clearly with 404', { skip: !hiddenAtColumnExists }, async () => {
+  test('hide/unhide on a nonexistent event fails clearly with 404', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const res = makeRes()
     await hide({}, res, { email: actor }, 'manual-does-not-exist-at-all')
     assert.equal(res.statusCode, 404)
   })
 
-  test('hide/unhide is recorded through the existing editorial_actions audit mechanism', { skip: !hiddenAtColumnExists }, async () => {
+  test('hide/unhide is recorded through the existing editorial_actions audit mechanism', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const { data } = await db
       .from('editorial_actions')
       .select('action_type, actor, entity_id')
@@ -195,7 +208,8 @@ describe('hide/unhide — LIVE integration (opt-in only)', { skip: !shouldRun },
     assert.ok(data.every(r => r.actor === actor), 'every audit row must record the real actor')
   })
 
-  test('provider event remains otherwise non-editable — hide/unhide never touch title or other fields', { skip: !hiddenAtColumnExists }, async () => {
+  test('provider event remains otherwise non-editable — hide/unhide never touch title or other fields', async (t) => {
+    if (!hiddenAtColumnExists) return t.skip('events.hidden_at not present')
     const { data: before } = await db.from('events').select('title, provider, description').eq('id', PROVIDER_FIXTURE_ID).single()
     const res = makeRes()
     await unhide({}, res, { email: actor }, PROVIDER_FIXTURE_ID)
