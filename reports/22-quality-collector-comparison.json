@@ -1,0 +1,50 @@
+{
+  "loop": "quality-browser-collector",
+  "generated_at": "2026-08-03T12:08:00.000Z",
+  "repository": "safari",
+  "worktree_branch": "feat/quality-browser-collector",
+  "context": "Espacio Quality (qualitycenter.com) provider — WrapAPI wrapper (quality/eventos/0.0.2) confirmed broken (success=false) on every run since at least 2026-07-29; 127 events in production, all from before the outage. Verified live: qualitycenter.com's page structure itself changed (WrapAPI's saved scenario no longer matches), while the actual site is healthy and directly scrapeable.",
+  "wrapapi": {
+    "success": false,
+    "events": 0,
+    "duration_ms": 1621
+  },
+  "browser": {
+    "ok": true,
+    "events": 92,
+    "duration_ms": 962,
+    "stats": {
+      "dom_cards_observed": 96,
+      "unique_identifiers": 92,
+      "valid_events": 92,
+      "placeholders_rejected": 0,
+      "duplicates_removed": 3,
+      "rejections": {
+        "missing_title": 0,
+        "missing_link_or_identity": 0,
+        "missing_date": 1,
+        "placeholder": 0,
+        "malformed": 0,
+        "duplicate": 3
+      }
+    },
+    "bot_protection_encountered": false,
+    "pagination_or_scroll_required": false,
+    "intermittent_failures": false
+  },
+  "normalization_success": "92/92 (100%)",
+  "id_stability_check": {
+    "collected_ids": 92,
+    "already_in_production_under_identical_id": 79,
+    "net_new_ids": 13,
+    "id_or_identity_mismatches_found": 0,
+    "note": "Espacio Quality is a single-venue provider (venue name/coords hardcoded in the normalizer) — unlike Alpogo, there is no venue-extraction component in the derived id (id = artista + cuando only), so there is no equivalent ID-instability risk class to guard against."
+  },
+  "site_characteristics": {
+    "pagination_mechanism": "none — full catalog (~93-96 cards) present in a single page load",
+    "lazy_loading": false,
+    "scroll_behavior_confirmed": "document height and card count unchanged after scrolling to bottom",
+    "selectors_used": [".show-card", ".show-title", ".show-date", "a[href]", "img[data-src|src]"],
+    "known_cosmetic_anomaly": "The Events Calendar plugin page title reads a stale fixed date range ('Eventos from Mar 22, 2024 - Sep 28, 2024') on the related Plaza de la Musica site's /agenda/ page (not this one) - noted for context, not applicable to qualitycenter.com directly."
+  }
+}
