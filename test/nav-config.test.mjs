@@ -246,6 +246,14 @@ describe('nav-config: parseHash — Event catalog state (crear-evento)', () => {
     assert.equal(parseHash('#/crear-evento?sort=').eventCatalog.sort, 'date_asc')
   })
 
+  // Loop 1A — table column sorting adds one asc/desc pair per sortable column.
+  test('accepts every Loop 1A column sort key', () => {
+    for (const key of ['venue', 'city', 'provider', 'price', 'status']) {
+      assert.equal(parseHash(`#/crear-evento?sort=${key}_asc`).eventCatalog.sort, `${key}_asc`)
+      assert.equal(parseHash(`#/crear-evento?sort=${key}_desc`).eventCatalog.sort, `${key}_desc`)
+    }
+  })
+
   test('combined provider+status+sort parse together correctly', () => {
     const { eventCatalog } = parseHash('#/crear-evento?origin=provider&provider=ticketmaster&status=none&sort=date_desc')
     assert.equal(eventCatalog.origin, 'provider')

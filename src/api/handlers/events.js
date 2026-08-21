@@ -122,6 +122,7 @@ const LIST_COLUMNS = [
   'id', 'title', 'status', 'provider', 'year', 'month', 'day', 'start_time',
   'venue_id', 'venue_name', 'city', 'region',
   'media', 'ticket_url', 'source_url', 'hidden_at',
+  'price_min', 'price_max', 'currency',
   'created_by', 'published_by', 'cancelled_by',
 ].join(', ')
 
@@ -132,7 +133,19 @@ const DEFAULT_LIST_LIMIT = 50
 const UUID_RE            = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VALID_ORIGIN       = ['all', 'manual', 'provider']
 const VALID_TEMPORAL     = ['all', 'upcoming', 'past']
-const VALID_SORT         = ['date_asc', 'date_desc']
+// date_* was the only sort in Loop 2.1. Loop 1A (Event Catalog table) adds
+// one column-scoped asc/desc pair per column the UI can sort by — see list()
+// below for how each key maps to actual .order() calls. Every added key
+// sorts a single plain column already present on `events` (no join, no
+// computed expression) — kept deliberately narrow, not a generic sort DSL.
+const VALID_SORT = [
+  'date_asc', 'date_desc',
+  'venue_asc', 'venue_desc',
+  'city_asc', 'city_desc',
+  'provider_asc', 'provider_desc',
+  'price_asc', 'price_desc',
+  'status_asc', 'status_desc',
+]
 const VALID_VISIBILITY   = ['all', 'visible', 'hidden']
 const MAX_SEARCH_LEN     = 100
 const MAX_PROVIDER_LEN   = 50
@@ -330,6 +343,31 @@ async function computeStatusFacets(db, parsed) {
   return { facets: counted.map(({ value, count }) => ({ value, count })).filter(f => f.count > 0) }
 }
 
+// Applies the .order() calls for a given `sort` key. Every non-date key
+// orders by exactly one plain column, nulls last (PostgREST default for
+// ascending; explicit `nullsFirst: false` for descending so an unset venue/
+// price/etc. never jumps to the top of a "highest first" sort), then always
+// falls through to the same date_asc ordering as a secondary key (so rows
+// sharing the same venue/city/provider/price/status still appear in a
+// stable, chronological sub-order) and finally `id` as the last tiebreaker.
+export function applySort(query, sort) {
+  const [key, dir] = sort.split(/_(?=asc$|desc$)/)
+  const ascending = dir !== 'desc'
+
+  if (key === 'venue')    query = query.order('venue_name', { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'city')     query = query.order('city',       { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'provider') query = query.order('provider',   { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'price')    query = query.order('price_min',  { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'status')   query = query.order('status',     { ascending, nullsFirst: !ascending ? false : undefined })
+
+  const dateAscending = key === 'date' ? ascending : true
+  return query
+    .order('year',  { ascending: dateAscending })
+    .order('month', { ascending: dateAscending })
+    .order('day',   { ascending: dateAscending })
+    .order('id',    { ascending: true }) // stable tiebreaker for identical dates
+}
+
 export async function list(req, res, _user) {
   const parsed = parseListQuery(req.query)
   if (parsed.error) return badRequest(res, parsed.error)
@@ -338,14 +376,7 @@ export async function list(req, res, _user) {
 
   const db = getAdminClient()
   let query = applySharedFilters(db.from('events').select(LIST_COLUMNS, { count: 'exact' }), parsed)
-
-  const ascending = sort === 'date_asc'
-  query = query
-    .order('year',  { ascending })
-    .order('month', { ascending })
-    .order('day',   { ascending })
-    .order('id',    { ascending: true }) // stable tiebreaker for identical dates
-    .range(offset, offset + limit - 1)
+  query = applySort(query, sort).range(offset, offset + limit - 1)
 
   const { data, error, count } = await query
   if (error) return serverError(res, 'events list failed', error)

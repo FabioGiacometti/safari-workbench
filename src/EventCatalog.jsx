@@ -41,10 +41,27 @@ const TEMPORAL_OPTIONS = [
   { value: 'all',      label: 'Todas las fechas' },
 ]
 
-const SORT_OPTIONS = [
-  { value: 'date_asc',  label: 'Fecha ↑' },
-  { value: 'date_desc', label: 'Fecha ↓' },
+// Sortable table columns — key matches the sort-key prefix the backend
+// understands (events.js's VALID_SORT: `${key}_asc` / `${key}_desc`).
+// Column/key pairs the backend does NOT support (venue navigation, provider
+// workspace, etc.) are simply not listed here — §4's "only make a column
+// sortable if the backend can support it cleanly".
+const SORTABLE_COLUMNS = [
+  { key: 'date',     label: 'Fecha' },
+  { key: 'venue',    label: 'Venue' },
+  { key: 'city',     label: 'Ubicación' },
+  { key: 'provider', label: 'Proveedor' },
+  { key: 'price',    label: 'Precio' },
+  { key: 'status',   label: 'Estado' },
 ]
+
+// Toolbar sort <select> — the only sort affordance on mobile, where there
+// are no clickable column headers. Derived from SORTABLE_COLUMNS so the two
+// never drift out of sync.
+const SORT_OPTIONS = SORTABLE_COLUMNS.flatMap(col => [
+  { value: `${col.key}_asc`,  label: `${col.label} ↑` },
+  { value: `${col.key}_desc`, label: `${col.label} ↓` },
+])
 
 // Status options are NOT discovered dynamically the way providers are — the
 // full editorial-status vocabulary is small, fixed, and already known (it's
@@ -110,6 +127,19 @@ function isManualEvent(event) {
 function fmtDate(y, m, d) {
   if (!y) return '—'
   return `${y}-${String(m ?? '').padStart(2, '0')}-${String(d ?? '').padStart(2, '0')}`
+}
+
+// Existing price fields only (§13/§3 — "use existing data", "do not create
+// pricing normalization"). No currency conversion, no inference when both
+// are null.
+function fmtPrice(e) {
+  const { price_min: min, price_max: max, currency } = e
+  if (min == null && max == null) return '—'
+  if (min === 0 && (max == null || max === 0)) return 'Gratis'
+  const cur = currency ? `${currency} ` : '$'
+  const fmt = (n) => `${cur}${Number(n).toLocaleString('es-AR')}`
+  if (min != null && max != null && min !== max) return `${fmt(min)}–${fmt(max)}`
+  return fmt(min ?? max)
 }
 
 // Deterministic, from-current-fields-only data quality warnings. No
@@ -282,53 +312,245 @@ function ActiveFilterChips({ filters, venueLabel }) {
   )
 }
 
-// ─── Event list row ─────────────────────────────────────────────────────────
+// ─── Small reusable primitives (Loop 1A §11 — deliberately tiny) ───────────
+//
+// Each exists because the SAME behavior is needed in at least two places
+// (desktop table header sorting is one concern reused across 6 columns;
+// row-level and bulk hide/unhide share one mutation shape; the responsive
+// shell toggles between exactly two renderings of the same data). None of
+// these grow into a framework — see §18 (complexity review) in the PR
+// report for the explicit "removable without losing behavior" check.
 
-function EventRow({ event, onSelect, selected }) {
+// SortableHeader — used by all 6 sortable desktop <th>s. Click cycles
+// unsorted→asc→desc→asc (there's no true "unsorted" state once a column has
+// been clicked, since the backend always orders by *something*; the visual
+// arrow simply reflects whichever column/direction is currently active).
+function SortableHeader({ label, sortKey, currentSort, onSort }) {
+  const isActive = currentSort.startsWith(sortKey + '_')
+  const isAsc = currentSort === `${sortKey}_asc`
+  const nextSort = isActive && isAsc ? `${sortKey}_desc` : `${sortKey}_asc`
+  return (
+    <th
+      onClick={() => onSort(nextSort)}
+      className="px-2 py-2 text-left font-semibold text-gray-500 cursor-pointer select-none hover:text-gray-700 whitespace-nowrap"
+      title={`Ordenar por ${label}`}
+    >
+      {label}{' '}
+      <span className="text-gray-300">
+        {isActive ? (isAsc ? '▲' : '▼') : '↕'}
+      </span>
+    </th>
+  )
+}
+
+// RowSelectionCheckbox — identical markup/stopPropagation contract needed
+// both in the per-row checkbox and the header "select all on this page"
+// checkbox (§7 — select-all is page-scoped only).
+function RowSelectionCheckbox({ checked, onChange, indeterminate, label }) {
+  const ref = useRef(null)
+  useEffect(() => { if (ref.current) ref.current.indeterminate = !!indeterminate }, [indeterminate])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      onClick={e => e.stopPropagation()}
+      aria-label={label}
+      className="w-3.5 h-3.5 cursor-pointer"
+    />
+  )
+}
+
+// RowActionsMenu — the compact "···" menu (§3/§6). Shared verbatim between
+// the desktop table row and the mobile card, both of which offer identical
+// actions (Open / Ocultar / Volver a mostrar).
+function RowActionsMenu({ event, onOpen, onHide, onUnhide, busy }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    function onDocClick(e) { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [open])
+
+  return (
+    <div ref={ref} className="relative inline-block" onClick={e => e.stopPropagation()}>
+      <button
+        onClick={() => setOpen(v => !v)}
+        disabled={busy}
+        className="px-1.5 py-0.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-40"
+        title="Acciones"
+      >
+        ···
+      </button>
+      {open && (
+        <div className="absolute right-0 z-10 mt-1 w-40 bg-white border border-gray-200 rounded shadow-lg text-xs py-1">
+          <button
+            onClick={() => { setOpen(false); onOpen(event.id) }}
+            className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
+          >
+            Abrir evento
+          </button>
+          {event.hidden_at ? (
+            <button
+              onClick={() => { setOpen(false); onUnhide(event.id) }}
+              className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
+            >
+              Volver a mostrar
+            </button>
+          ) : (
+            <button
+              onClick={() => { setOpen(false); onHide(event.id) }}
+              className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
+            >
+              Ocultar
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// BulkActionBar — appears only when selection is non-empty (§7).
+function BulkActionBar({ count, onHideSelected, onUnhideSelected, onClear, busy }) {
+  return (
+    <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 flex items-center gap-3 text-xs flex-shrink-0">
+      <span className="text-blue-700 font-medium">{count} seleccionado{count === 1 ? '' : 's'}</span>
+      <button
+        onClick={onHideSelected}
+        disabled={busy}
+        className="px-2.5 py-1 border border-blue-300 bg-white rounded hover:border-blue-400 disabled:opacity-40"
+      >
+        Ocultar seleccionados
+      </button>
+      <button
+        onClick={onUnhideSelected}
+        disabled={busy}
+        className="px-2.5 py-1 border border-blue-300 bg-white rounded hover:border-blue-400 disabled:opacity-40"
+      >
+        Volver a mostrar seleccionados
+      </button>
+      <button onClick={onClear} disabled={busy} className="text-blue-400 hover:text-blue-600 ml-auto disabled:opacity-40">
+        Cancelar selección
+      </button>
+      {busy && <span className="text-blue-400">Procesando…</span>}
+    </div>
+  )
+}
+
+function EventBadges({ event }) {
   const manual = isManualEvent(event)
+  return (
+    <div className="flex items-center gap-1 flex-wrap">
+      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${manual ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'}`}>
+        {manual ? 'Manual' : providerLabel(event.provider)}
+      </span>
+      {/* Status badge only for manual events, which have a real editorial
+          status. Provider events never show a status badge here — their
+          status column is always null, and labeling that as "draft" (or any
+          editorial state) would misrepresent an event the pipeline fully
+          owns as if it were in an editorial workflow it never entered. */}
+      {manual && (
+        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusBadge(event.status)}`}>
+          {event.status ?? 'draft'}
+        </span>
+      )}
+      {event.hidden_at && (
+        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-200 text-gray-600">Oculto</span>
+      )}
+    </div>
+  )
+}
+
+// ─── Desktop table row ───────────────────────────────────────────────────────
+
+function EventTableRow({ event, onSelect, selected, isChecked, onToggleCheck, onHide, onUnhide, busyId }) {
   const warnings = dataQualityWarnings(event)
-  const hasImage = event.media && Array.isArray(event.media) && event.media.length > 0
+  const busy = busyId === event.id
+
+  return (
+    <tr
+      onClick={() => onSelect(event.id)}
+      className={`cursor-pointer hover:bg-gray-50 border-b border-gray-100 ${selected ? 'bg-blue-50' : ''}`}
+    >
+      <td className="px-2 py-2 align-top">
+        <RowSelectionCheckbox checked={isChecked} onChange={() => onToggleCheck(event.id)} label={`Seleccionar ${event.title}`} />
+      </td>
+      <td className="px-2 py-2 align-top max-w-xs">
+        <div className="font-semibold text-gray-900 truncate">{event.title}</div>
+        {warnings.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {warnings.map((w, i) => (
+              <span key={i} className="text-[9px] px-1 py-0.5 bg-amber-50 text-amber-600 rounded border border-amber-100">{w}</span>
+            ))}
+          </div>
+        )}
+      </td>
+      <td className="px-2 py-2 align-top font-mono whitespace-nowrap">
+        {fmtDate(event.year, event.month, event.day)}{event.start_time ? ` ${event.start_time.slice(0, 5)}` : ''}
+      </td>
+      <td className="px-2 py-2 align-top truncate max-w-[10rem]">{event.venue_name ?? '—'}</td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-500">
+        {event.city ? (event.region ? `${event.city} · ${event.region}` : event.city) : <span className="text-amber-600">Sin ciudad</span>}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">{isManualEvent(event) ? 'Manual' : providerLabel(event.provider)}</td>
+      <td className="px-2 py-2 align-top whitespace-nowrap font-mono">{fmtPrice(event)}</td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">
+        <EventBadges event={event} />
+      </td>
+      <td className="px-2 py-2 align-top text-right">
+        <RowActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
+      </td>
+    </tr>
+  )
+}
+
+// ─── Mobile card ─────────────────────────────────────────────────────────────
+//
+// §9: same fields as the table, restructured for a dense card instead of a
+// horizontally-scrolling row. Thumbnail only from `media` already present in
+// the list payload (no per-card Event-detail fetch) — lazy-loaded, fixed
+// dimensions.
+
+function EventCard({ event, onSelect, onHide, onUnhide, busyId }) {
+  const busy = busyId === event.id
+  const thumbUrl = Array.isArray(event.media) && event.media[0]?.url ? event.media[0].url : null
 
   return (
     <button
       onClick={() => onSelect(event.id)}
-      className={`w-full text-left px-4 py-2.5 hover:bg-gray-50 text-xs border-b border-gray-100 ${selected ? 'bg-blue-50' : ''}`}
+      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 flex gap-3"
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${manual ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'}`}>
-          {manual ? 'Manual' : providerLabel(event.provider)}
-        </span>
-        {/* Status badge only for manual events, which have a real editorial
-            status. Provider events never show a status badge here — their
-            status column is always null, and labeling that as "draft" (or
-            any editorial state) would misrepresent an event the pipeline
-            fully owns as if it were in an editorial workflow it never
-            entered. */}
-        {manual && (
-          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusBadge(event.status)}`}>
-            {event.status ?? 'draft'}
-          </span>
-        )}
-        {event.hidden_at && (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-200 text-gray-600">Oculto</span>
-        )}
-        <span className="font-semibold text-gray-900 truncate flex-1">{event.title}</span>
-      </div>
-      <div className="text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
-        <span className="font-mono">{fmtDate(event.year, event.month, event.day)}</span>
-        {event.venue_name && <span>· {event.venue_name}</span>}
-        {event.city && <span className="text-gray-300">({event.city})</span>}
-        {event.ticket_url && <span title="Tiene link de tickets">🎟</span>}
-        {hasImage && <span title="Tiene imagen">🖼</span>}
-        {event.source_url && <span title="Tiene URL de origen">🔗</span>}
-      </div>
-      {warnings.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1">
-          {warnings.map((w, i) => (
-            <span key={i} className="text-[9px] px-1 py-0.5 bg-amber-50 text-amber-600 rounded border border-amber-100">{w}</span>
-          ))}
-        </div>
+      {thumbUrl && (
+        <img
+          src={thumbUrl}
+          alt=""
+          loading="lazy"
+          width={56}
+          height={56}
+          className="w-14 h-14 rounded object-cover flex-shrink-0 bg-gray-100"
+        />
       )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-2">
+          <span className="font-semibold text-gray-900 text-xs leading-snug">{event.title}</span>
+          <RowActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
+        </div>
+        <div className="text-[11px] text-gray-500 mt-1 font-mono">
+          {fmtDate(event.year, event.month, event.day)}{event.start_time ? ` ${event.start_time.slice(0, 5)}` : ''}
+        </div>
+        <div className="text-[11px] text-gray-400 truncate">
+          {event.venue_name ?? '—'}{event.city ? ` · ${event.city}` : ''}
+        </div>
+        <div className="text-[11px] text-gray-500 mt-0.5">
+          {isManualEvent(event) ? 'Manual' : providerLabel(event.provider)} · <span className="font-mono">{fmtPrice(event)}</span>
+        </div>
+        <div className="mt-1.5"><EventBadges event={event} /></div>
+      </div>
     </button>
   )
 }
@@ -537,6 +759,10 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   const [facetsLoading, setFacetsLoading]   = useState(true)
   const [creating, setCreating] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [rowBusyId, setRowBusyId] = useState(null)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkError, setBulkError] = useState(null)
 
   const selectedId = filters.event
   const provider   = filters.provider ?? null
@@ -546,6 +772,11 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
 
   // Reset to page 0 whenever a filter that changes the result set changes.
   useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, visibility, sort])
+
+  // Selection is page-scoped only (§7 — no cross-page selection) — clear it
+  // whenever the loaded page changes, so a stale selection from a previous
+  // page/filter/refresh can never be silently acted on again.
+  useEffect(() => { setSelectedIds(new Set()) }, [events])
 
   const load = useCallback(() => {
     setLoading(true); setError(null)
@@ -626,6 +857,65 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
     setRefreshKey(k => k + 1)
   }
 
+  // ─── Row-level hide/unhide (§6) ────────────────────────────────────────
+  // Reuses the same POST /:id/hide|unhide endpoints Loop 1 already exposed
+  // for the detail panel — moved into the row-actions menu, no new route.
+  async function hideOne(id) {
+    setRowBusyId(id)
+    const r = await adminFetch(`/${id}/hide`, { method: 'POST' })
+    setRowBusyId(null)
+    if (r.ok) refresh()
+  }
+
+  async function unhideOne(id) {
+    setRowBusyId(id)
+    const r = await adminFetch(`/${id}/unhide`, { method: 'POST' })
+    setRowBusyId(null)
+    if (r.ok) refresh()
+  }
+
+  // ─── Bulk hide/unhide (§7/§8) ───────────────────────────────────────────
+  // Reuses the individual per-event endpoints rather than adding a bulk
+  // backend route — the selection is bounded to a single loaded page
+  // (PAGE_SIZE = 25 max), so 25 sequential requests is not a meaningful UX
+  // or correctness problem. Sequential (not concurrent) so a clear count of
+  // failures can be collected without racing writes to the same table.
+  // Refreshes the list exactly once, after all requests settle.
+  async function bulkAction(action) {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    setBulkBusy(true); setBulkError(null)
+    const failures = []
+    for (const id of ids) {
+      const r = await adminFetch(`/${id}/${action}`, { method: 'POST' })
+      if (!r.ok) failures.push(id)
+    }
+    setBulkBusy(false)
+    setSelectedIds(new Set())
+    if (failures.length > 0) {
+      setBulkError(`${failures.length} de ${ids.length} eventos no se pudieron ${action === 'hide' ? 'ocultar' : 'volver a mostrar'}.`)
+    }
+    refresh()
+  }
+
+  function toggleCheck(id) {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+
+  function toggleSelectAllOnPage() {
+    setSelectedIds(prev => {
+      const allSelected = events.length > 0 && events.every(e => prev.has(e.id))
+      return allSelected ? new Set() : new Set(events.map(e => e.id))
+    })
+  }
+
+  const allOnPageSelected = events.length > 0 && events.every(e => selectedIds.has(e.id))
+  const someOnPageSelected = events.some(e => selectedIds.has(e.id))
+
   const totalPages = total != null ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : null
   const hasNextPage = total != null ? (page + 1) * PAGE_SIZE < total : events.length === PAGE_SIZE
 
@@ -671,6 +961,19 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
       />
       <ActiveFilterChips filters={{ ...filters, provider, status, visibility }} venueLabel={venueLabel} />
 
+      {selectedIds.size > 0 && (
+        <BulkActionBar
+          count={selectedIds.size}
+          busy={bulkBusy}
+          onHideSelected={() => bulkAction('hide')}
+          onUnhideSelected={() => bulkAction('unhide')}
+          onClear={() => setSelectedIds(new Set())}
+        />
+      )}
+      {bulkError && (
+        <p className="px-4 py-1.5 bg-red-50 border-b border-red-100 text-[11px] text-red-600 flex-shrink-0">{bulkError}</p>
+      )}
+
       <div className="flex-1 overflow-y-auto">
         {loading && <p className="text-xs text-gray-400 p-4">Cargando eventos…</p>}
         {!loading && error && (
@@ -700,11 +1003,58 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
           </p>
         )}
         {!loading && !error && events.length > 0 && (
-          <div>
-            {events.map(e => (
-              <EventRow key={e.id} event={e} onSelect={selectEvent} selected={e.id === selectedId} />
-            ))}
-          </div>
+          <>
+            {/* Desktop: dense data table. Hidden below md; §9 requires cards,
+                not a horizontally-scrolling table, on mobile. */}
+            <table className="hidden md:table w-full text-xs border-collapse">
+              <thead className="sticky top-0 bg-white border-b border-gray-200 z-[1]">
+                <tr>
+                  <th className="px-2 py-2 text-left">
+                    <RowSelectionCheckbox
+                      checked={allOnPageSelected}
+                      indeterminate={someOnPageSelected && !allOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      label="Seleccionar todos en esta página"
+                    />
+                  </th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Evento</th>
+                  {SORTABLE_COLUMNS.map(col => (
+                    <SortableHeader key={col.key} label={col.label} sortKey={col.key} currentSort={sort} onSort={s => updateFilters({ sort: s })} />
+                  ))}
+                  <th className="px-2 py-2 text-right font-semibold text-gray-500">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map(e => (
+                  <EventTableRow
+                    key={e.id}
+                    event={e}
+                    onSelect={selectEvent}
+                    selected={e.id === selectedId}
+                    isChecked={selectedIds.has(e.id)}
+                    onToggleCheck={toggleCheck}
+                    onHide={hideOne}
+                    onUnhide={unhideOne}
+                    busyId={rowBusyId}
+                  />
+                ))}
+              </tbody>
+            </table>
+
+            {/* Mobile: compact cards, same data/query/mutation source. */}
+            <div className="md:hidden">
+              {events.map(e => (
+                <EventCard
+                  key={e.id}
+                  event={e}
+                  onSelect={selectEvent}
+                  onHide={hideOne}
+                  onUnhide={unhideOne}
+                  busyId={rowBusyId}
+                />
+              ))}
+            </div>
+          </>
         )}
       </div>
 

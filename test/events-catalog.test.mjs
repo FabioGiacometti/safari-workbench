@@ -24,6 +24,7 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   parseListQuery, parseDateParam, escapeIlike, isManualId, isManualEvent, todayPartsInBuenosAires,
+  applySort,
 } from '../src/api/handlers/events.js'
 
 // ---------------------------------------------------------------------------
@@ -87,6 +88,81 @@ describe('parseListQuery: sort', () => {
 
   test('invalid sort value falls back to date_asc', () => {
     assert.equal(parseListQuery({ sort: 'title_asc' }).sort, 'date_asc')
+  })
+
+  // Loop 1A — one asc/desc pair per sortable table column (§4).
+  test('accepts every Loop 1A sort key', () => {
+    for (const key of ['venue', 'city', 'provider', 'price', 'status']) {
+      assert.equal(parseListQuery({ sort: `${key}_asc` }).sort, `${key}_asc`)
+      assert.equal(parseListQuery({ sort: `${key}_desc` }).sort, `${key}_desc`)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// applySort — Loop 1A server-side sorting. Uses a fake query builder that
+// records every .order() call (column + options) rather than a real
+// Supabase client, mirroring the style of PostgREST query-shape assertions
+// already used for filters elsewhere in this repo (see
+// backend/test/queries.test.js's makeQueryBuilder in the sibling safari
+// repo for the same pattern).
+// ---------------------------------------------------------------------------
+function fakeQuery() {
+  const calls = []
+  const q = { order: (col, opts) => { calls.push({ col, opts }); return q } }
+  return { q, calls }
+}
+
+describe('applySort', () => {
+  test('date_asc orders only by year/month/day/id ascending', () => {
+    const { q, calls } = fakeQuery()
+    applySort(q, 'date_asc')
+    assert.deepEqual(calls.map(c => c.col), ['year', 'month', 'day', 'id'])
+    assert.ok(calls.every(c => c.opts.ascending === true))
+  })
+
+  test('date_desc reverses the date columns but id stays a stable ascending tiebreaker', () => {
+    const { q, calls } = fakeQuery()
+    applySort(q, 'date_desc')
+    const byCol = Object.fromEntries(calls.map(c => [c.col, c.opts.ascending]))
+    assert.equal(byCol.year, false)
+    assert.equal(byCol.month, false)
+    assert.equal(byCol.day, false)
+    assert.equal(byCol.id, true) // tiebreaker is never reversed
+  })
+
+  test('venue_asc orders by venue_name first, then falls through to date ascending as secondary key', () => {
+    const { q, calls } = fakeQuery()
+    applySort(q, 'venue_asc')
+    assert.equal(calls[0].col, 'venue_name')
+    assert.equal(calls[0].opts.ascending, true)
+    assert.deepEqual(calls.slice(1).map(c => c.col), ['year', 'month', 'day', 'id'])
+    assert.ok(calls.slice(1).every(c => c.opts.ascending === true)) // secondary date key unaffected by primary direction
+  })
+
+  test('price_desc puts null price_min last, not first', () => {
+    const { q, calls } = fakeQuery()
+    applySort(q, 'price_desc')
+    assert.equal(calls[0].col, 'price_min')
+    assert.equal(calls[0].opts.ascending, false)
+    assert.equal(calls[0].opts.nullsFirst, false)
+  })
+
+  test('status_asc leaves nullsFirst unspecified (PostgREST default) since ascending nulls-last is already the desired order', () => {
+    const { q, calls } = fakeQuery()
+    applySort(q, 'status_asc')
+    assert.equal(calls[0].col, 'status')
+    assert.equal(calls[0].opts.nullsFirst, undefined)
+  })
+
+  test('every sort key ends with id ascending as the final tiebreaker', () => {
+    for (const sort of ['date_asc', 'date_desc', 'venue_asc', 'city_desc', 'provider_asc', 'price_desc', 'status_asc']) {
+      const { q, calls } = fakeQuery()
+      applySort(q, sort)
+      const last = calls[calls.length - 1]
+      assert.equal(last.col, 'id')
+      assert.equal(last.opts.ascending, true)
+    }
   })
 })
 

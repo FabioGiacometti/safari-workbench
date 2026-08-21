@@ -99,7 +99,18 @@ const EVENT_CATALOG_PARAM_DEFAULTS = {
 
 const VALID_ORIGIN_VALUES     = new Set(['all', 'manual', 'provider'])
 const VALID_TEMPORAL_VALUES   = new Set(['all', 'upcoming', 'past'])
-const VALID_SORT_VALUES       = new Set(['date_asc', 'date_desc'])
+// Loop 1A — mirrors events.js's VALID_SORT (one asc/desc pair per sortable
+// table column). Kept as a literal list rather than importing from the
+// server handler — this module must stay React/Node-server-free so it can
+// run under plain `node --test` with no bundler.
+const VALID_SORT_VALUES = new Set([
+  'date_asc', 'date_desc',
+  'venue_asc', 'venue_desc',
+  'city_asc', 'city_desc',
+  'provider_asc', 'provider_desc',
+  'price_asc', 'price_desc',
+  'status_asc', 'status_desc',
+])
 const VALID_STATUS_VALUES     = new Set(['draft', 'published', 'cancelled', 'none'])
 const VALID_VISIBILITY_VALUES = new Set(['all', 'visible', 'hidden'])
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
