@@ -16,10 +16,18 @@ import { ActionsMenu, SearchInput, collectionStatus } from './table-shell.jsx'
 // that column's one supported direction, there is no reverse click. This is
 // the "only make a column sortable if the backend can support it cleanly"
 // principle from Loop 1A §4, now applied to Venues.
+// Order here IS the desktop table's header/column order (the <thead> maps
+// this array directly) — it must match VenueTableRow's/VenueCard's <td>
+// order exactly (Venue, Ciudad · Región, Eventos, ...). Previously listed
+// events-first while the row cells were always venue-first, so every
+// header silently sat over the wrong column in every filter/sort state
+// (not state-dependent — the two orderings just never matched). `value` is
+// still the sort key sent to the backend order= param, independent of this
+// display order.
 const VENUE_ORDER_OPTIONS = [
-  { value: 'events', label: 'Eventos', column: 'Eventos' },
   { value: 'name',   label: 'Nombre',  column: 'Venue' },
   { value: 'city',   label: 'Ciudad',  column: 'Ciudad · Región' },
+  { value: 'events', label: 'Eventos', column: 'Eventos' },
 ]
 
 async function adminFetch(path, options = {}) {
