@@ -254,6 +254,11 @@ export function EventDetail({ eventSummary, onBack, onRefresh, onNavigateToVenue
   if (!event)  return <div className="p-4 text-xs text-red-500">Evento no encontrado</div>
 
   const dateStr = `${event.year}-${String(event.month).padStart(2,'0')}-${String(event.day).padStart(2,'0')}`
+  // image_url is NOT a column on events — create()/update() (events.js)
+  // convert an incoming image_url into media: [{url, type:'image'}] before
+  // writing. Read side must match (same derivation EventCatalog.jsx's
+  // ProviderEventDetail already uses for provider events).
+  const imageUrl = Array.isArray(event.media) && event.media[0]?.url ? event.media[0].url : null
 
   return (
     <div className="p-4 text-xs overflow-y-auto">
@@ -267,15 +272,14 @@ export function EventDetail({ eventSummary, onBack, onRefresh, onNavigateToVenue
         <h2 className="font-bold text-gray-900">{event.title}</h2>
       </div>
 
-      {/* Primary image (§7) — manual events carry a single image_url field
-          (unlike provider events' `media` array — see EventCatalog.jsx's
-          ProviderEventDetail comment on why the two shapes differ). */}
-      {event.image_url && (
+      {/* Primary image (§7) — stored under `media`, never a raw image_url
+          column (see imageUrl derivation above). */}
+      {imageUrl && (
         <div className="mb-4">
-          <img src={event.image_url} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
+          <img src={imageUrl} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
           <div className="mt-1 flex items-center gap-2">
-            <span className="text-[10px] text-gray-400 truncate max-w-xs">{event.image_url}</span>
-            <CopyButton value={event.image_url} label="Copiar URL de imagen" />
+            <span className="text-[10px] text-gray-400 truncate max-w-xs">{imageUrl}</span>
+            <CopyButton value={imageUrl} label="Copiar URL de imagen" />
           </div>
         </div>
       )}
@@ -389,13 +393,16 @@ export function EventDetail({ eventSummary, onBack, onRefresh, onNavigateToVenue
             ['Artista', 'artist_name', 'text'],
             ['Descripción', 'description', 'text'],
             ['Precio mín', 'price_min', 'number'],
-            ['URL imagen', 'image_url', 'url'],
+            // image_url PATCH key stays as-is (update() converts it to
+            // media server-side) — only the prefill source changes, since
+            // event.image_url never exists (see imageUrl derivation above).
+            ['URL imagen', 'image_url', 'url', imageUrl],
             ['URL tickets', 'ticket_url', 'url'],
-          ].map(([label, key, type]) => (
+          ].map(([label, key, type, overrideValue]) => (
             <div key={key} className="mb-2">
               <label className="block text-[10px] text-gray-500 mb-0.5">{label}</label>
               <input type={type}
-                defaultValue={event[key] ?? ''}
+                defaultValue={overrideValue ?? event[key] ?? ''}
                 onChange={e => setEditFields(f => ({ ...f, [key]: type === 'number' ? parseFloat(e.target.value) || undefined : e.target.value || undefined }))}
                 className="w-full border border-gray-300 rounded px-2 py-1 text-xs" />
             </div>
