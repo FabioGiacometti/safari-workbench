@@ -9,7 +9,7 @@ import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
 import Sidebar from './Sidebar.jsx'
 import Dashboard from './Dashboard.jsx'
-import { parseHash, buildHash, resolveSection } from './nav-config.js'
+import { parseHash, buildHash, resolveSection, resolveHashForSection, rememberSectionQuery } from './nav-config.js'
 import {
   isActionable,
   isNonActionable,
@@ -1051,9 +1051,14 @@ export default function App({ session, onSignOut }) {
   // hashes resolve to the Dashboard.
   const initialNav = parseHash(typeof window !== 'undefined' ? window.location.hash : '')
   const [activeSection, setActiveSectionState]     = useState(initialNav.section)
-  const [rulesDeepLinkId, setRulesDeepLinkId]       = useState(initialNav.ruleId)
   const [eventCatalogState, setEventCatalogState]   = useState(initialNav.eventCatalog)
   const [eventCatalogVenueLabel, setEventCatalogVenueLabel] = useState(null)
+  // Nav-state loop — Venue Catalog and Canonical Rules are now URL-controlled
+  // the same way Events already was, so their state can be remembered/
+  // restored across sidebar navigation (see nav-config.js's
+  // resolveHashForSection/rememberSectionQuery).
+  const [venueCatalogState, setVenueCatalogState]   = useState(initialNav.venueCatalog)
+  const [rulesScreenState, setRulesScreenState]     = useState(initialNav.rulesScreen)
   const [collapsed, setCollapsed]                   = useState(false)
   const [conflicts, setConflicts]                   = useState([])
   const [selected, setSelected]                     = useState(null)
@@ -1295,12 +1300,28 @@ export default function App({ session, onSignOut }) {
   // for 'reglas') or Event-catalog filter state (only meaningful for
   // 'crear-evento'). Pushes a new history entry via the URL hash so browser
   // back/forward move between sections, and a refresh restores the section.
-  const goToSection = useCallback((sectionId, ruleId = null, eventCatalog = null) => {
+  //
+  // Nav-state loop: when called with NO explicit ruleId/sectionState (the
+  // sidebar's and Dashboard's plain onNavigate(id) case), this is a bare
+  // "go to this section" navigation with no explicit intent about filters —
+  // exactly the case where remembered state (if any) should be restored.
+  // Any caller that DOES pass explicit ruleId/sectionState (e.g.
+  // onNavigateToRule, or a future explicit deep link) is expressing real
+  // intent, which always wins over anything remembered — see
+  // resolveHashForSection's deep-link-precedence contract.
+  const goToSection = useCallback((sectionId, ruleId = null, sectionState = null) => {
     const resolved = resolveSection(sectionId)
+    const hasExplicitState = ruleId != null || sectionState != null
+    const hash = hasExplicitState
+      ? buildHash(resolved, ruleId, sectionState)
+      : resolveHashForSection(resolved, '')
+
     setActiveSectionState(resolved)
-    if (resolved === 'reglas') setRulesDeepLinkId(ruleId)
-    if (resolved === 'crear-evento' && eventCatalog) setEventCatalogState(eventCatalog)
-    const hash = buildHash(resolved, ruleId, eventCatalog)
+    const parsed = parseHash(hash)
+    if (resolved === 'reglas') setRulesScreenState(parsed.rulesScreen)
+    if (resolved === 'crear-evento') setEventCatalogState(parsed.eventCatalog)
+    if (resolved === 'venues-catalog') setVenueCatalogState(parsed.venueCatalog)
+
     if (window.location.hash !== hash) {
       window.location.hash = hash
     }
@@ -1310,7 +1331,8 @@ export default function App({ session, onSignOut }) {
   // used by EventCatalog for filter changes, pagination-adjacent state, and
   // event selection. Merges into the existing eventCatalog state (partial
   // patch) so callers only pass the keys that changed, then pushes the
-  // resulting full state to the URL so refresh/back-forward restore it.
+  // resulting full state to the URL so refresh/back-forward restore it, and
+  // remembers it for sidebar-navigation restoration (nav-state loop).
   const updateEventCatalog = useCallback((patch) => {
     setEventCatalogState(prev => {
       const next = { ...prev, ...patch }
@@ -1318,6 +1340,36 @@ export default function App({ session, onSignOut }) {
       if (window.location.hash !== hash) {
         window.location.hash = hash
       }
+      rememberSectionQuery('crear-evento', hash.split('?')[1] ?? '')
+      return next
+    })
+  }, [])
+
+  // Same pattern as updateEventCatalog, for Venue Catalog (nav-state loop —
+  // VenueCatalog.jsx previously owned this as local-only state).
+  const updateVenueCatalog = useCallback((patch) => {
+    setVenueCatalogState(prev => {
+      const next = { ...prev, ...patch }
+      const hash = buildHash('venues-catalog', null, next)
+      if (window.location.hash !== hash) {
+        window.location.hash = hash
+      }
+      rememberSectionQuery('venues-catalog', hash.split('?')[1] ?? '')
+      return next
+    })
+  }, [])
+
+  // Same pattern, for Canonical Rules (nav-state loop — RulesScreen.jsx
+  // previously owned q/provider/scope/status/page as local-only state, with
+  // only the selected rule id ever reaching the URL).
+  const updateRulesScreen = useCallback((patch) => {
+    setRulesScreenState(prev => {
+      const next = { ...prev, ...patch }
+      const hash = buildHash('reglas', null, next)
+      if (window.location.hash !== hash) {
+        window.location.hash = hash
+      }
+      rememberSectionQuery('reglas', hash.split('?')[1] ?? '')
       return next
     })
   }, [])
@@ -1327,8 +1379,9 @@ export default function App({ session, onSignOut }) {
     const onHashChange = () => {
       const parsed = parseHash(window.location.hash)
       setActiveSectionState(parsed.section)
-      if (parsed.section === 'reglas') setRulesDeepLinkId(parsed.ruleId)
+      if (parsed.section === 'reglas') setRulesScreenState(parsed.rulesScreen)
       if (parsed.section === 'crear-evento') setEventCatalogState(parsed.eventCatalog)
+      if (parsed.section === 'venues-catalog') setVenueCatalogState(parsed.venueCatalog)
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
@@ -1338,11 +1391,11 @@ export default function App({ session, onSignOut }) {
   // loaded with no hash at all (first-ever visit), so refresh/back-forward
   // behave consistently from the very first navigation onward.
   useEffect(() => {
-    const expected = buildHash(
-      activeSection,
-      activeSection === 'reglas' ? rulesDeepLinkId : null,
-      activeSection === 'crear-evento' ? eventCatalogState : null,
-    )
+    const stateForSection = activeSection === 'reglas' ? rulesScreenState
+      : activeSection === 'crear-evento' ? eventCatalogState
+      : activeSection === 'venues-catalog' ? venueCatalogState
+      : null
+    const expected = buildHash(activeSection, null, stateForSection)
     if (!window.location.hash) {
       window.history.replaceState(null, '', expected)
     }
@@ -1400,10 +1453,19 @@ export default function App({ session, onSignOut }) {
     return (
       <AppShell {...shellProps}>
         {activeSection === 'venues'          && <VenueCandidates />}
-        {activeSection === 'venues-catalog'  && <VenueCatalog />}
+        {activeSection === 'venues-catalog'  && (
+          <VenueCatalog
+            filters={venueCatalogState}
+            onFiltersChange={updateVenueCatalog}
+          />
+        )}
         {activeSection === 'discrepancies'   && <VenueDiscrepancies />}
         {activeSection === 'reglas'          && (
-          <RulesScreen key={rulesDeepLinkId ?? 'no-deep-link'} apiFetch={apiFetch} initialRuleId={rulesDeepLinkId} />
+          <RulesScreen
+            apiFetch={apiFetch}
+            filters={rulesScreenState}
+            onFiltersChange={updateRulesScreen}
+          />
         )}
         {activeSection === 'crear-evento'    && (
           <EventCatalog

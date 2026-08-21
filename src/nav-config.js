@@ -97,6 +97,36 @@ const EVENT_CATALOG_PARAM_DEFAULTS = {
   sort:     'date_asc', // 'date_asc' | 'date_desc' — Loop 2.1
 }
 
+// Loop 1A (nav-state loop) — venues-catalog query keys, same param-contract
+// shape as EVENT_CATALOG_PARAM_DEFAULTS above. VenueCatalog.jsx previously
+// owned this state as local-only useState (lost on unmount/section switch);
+// promoting it to the URL is what makes both reload-restore AND the
+// sessionStorage sidebar-restore mechanism below work, by the exact same
+// "URL is canonical, sessionStorage remembers the last one" contract Events
+// already established.
+const VENUE_CATALOG_PARAM_DEFAULTS = {
+  search:  '',        // canonical_name search
+  city:    '',        // city filter
+  status:  'active',  // 'active' | 'merged' | 'all'
+  noCity:  false,      // "sin ciudad" toggle
+  drift:   false,      // "drift" toggle (client-side filter)
+  order:   'events',   // 'events' | 'name' | 'city' — mirrors venues.js's VALID_ORDER
+  venue:   null,       // selected venue id (detail panel)
+  page:    0,          // offset = page * PAGE_SIZE
+}
+
+// Loop 1A (nav-state loop) — canonical-rules query keys. RulesScreen.jsx
+// previously took only a single `initialRuleId` prop with everything else
+// (q/provider/scope/status/page) as local state — same promotion as venues.
+const RULES_PARAM_DEFAULTS = {
+  q:        '',        // reported-value search
+  provider: '',        // provider filter (free text, same as rules.js)
+  scope:    '',        // '' | 'provider' | 'global'
+  status:   'active',  // '' | 'active' | 'disabled'
+  page:     0,
+  rule:     null,       // selected rule id (detail panel) — was the old sole `?rule=` contract
+}
+
 const VALID_ORIGIN_VALUES     = new Set(['all', 'manual', 'provider'])
 const VALID_TEMPORAL_VALUES   = new Set(['all', 'upcoming', 'past'])
 // Loop 1A — mirrors events.js's VALID_SORT (one asc/desc pair per sortable
@@ -155,12 +185,87 @@ function sanitizeEventCatalogParams(params) {
   }
 }
 
-// Parses a raw location.hash string (e.g. "#/reglas?rule=42", "#/crear-evento?venue=abc",
-// "", "#/", "#foo") into { section, ruleId, eventCatalog }. Never throws — always
-// returns a valid section id (falls back to DEFAULT_SECTION) so callers don't
-// need their own guarding. `eventCatalog` is always a fully-populated object
-// (defaults applied) regardless of section, so callers can read it
-// unconditionally; it is only meaningful when section === 'crear-evento'.
+const VALID_VENUE_STATUS_VALUES = new Set(['active', 'merged', 'all'])
+const VALID_VENUE_ORDER_VALUES  = new Set(['events', 'name', 'city'])
+
+// Non-negative integer page param, shared by venues-catalog and reglas.
+// Never throws, never negative, never NaN — falls back to 0.
+function sanitizePageParam(raw) {
+  const n = parseInt(raw ?? '0', 10)
+  return Number.isFinite(n) && n >= 0 ? n : 0
+}
+
+function sanitizeVenueCatalogParams(params) {
+  const rawStatus = params.get('status')
+  const rawOrder  = params.get('order')
+  return {
+    search: params.get('search') || '',
+    city:   params.get('city') || '',
+    status: VALID_VENUE_STATUS_VALUES.has(rawStatus) ? rawStatus : VENUE_CATALOG_PARAM_DEFAULTS.status,
+    noCity: params.get('noCity') === '1',
+    drift:  params.get('drift') === '1',
+    order:  VALID_VENUE_ORDER_VALUES.has(rawOrder) ? rawOrder : VENUE_CATALOG_PARAM_DEFAULTS.order,
+    venue:  params.get('venue') || null,
+    page:   sanitizePageParam(params.get('page')),
+  }
+}
+
+const VALID_RULES_SCOPE_VALUES  = new Set(['', 'provider', 'global'])
+const VALID_RULES_STATUS_VALUES = new Set(['', 'active', 'disabled'])
+
+function sanitizeRulesParams(params) {
+  const rawScope  = params.get('scope')
+  const rawStatus = params.get('status')
+  return {
+    q:        params.get('q') || '',
+    provider: params.get('provider') || '',
+    scope:    VALID_RULES_SCOPE_VALUES.has(rawScope) ? rawScope : RULES_PARAM_DEFAULTS.scope,
+    // 'status' has a non-empty default ('active'), unlike scope — an absent
+    // param must resolve to that default, not to ''. A rawStatus of '' means
+    // the URL explicitly requested "todos" and must be honored as-is.
+    status:   rawStatus === null ? RULES_PARAM_DEFAULTS.status : (VALID_RULES_STATUS_VALUES.has(rawStatus) ? rawStatus : RULES_PARAM_DEFAULTS.status),
+    page:     sanitizePageParam(params.get('page')),
+    rule:     params.get('rule') || null,
+  }
+}
+
+// Generic param-object → query-string serializer shared by the three
+// per-section state contracts below. Omits a key when its value equals the
+// section's own default (keeps URLs short/stable) OR is null/undefined
+// (meaning "not set"), and coerces booleans/numbers to the '1'/string wire
+// format the sanitizers above parse back. Order of emission is the defaults
+// object's own key order.
+//
+// Deliberately does NOT special-case '' as "always omit" — for most keys
+// '' IS the default (search/city/q/provider/scope) so it's already caught
+// by the value===defaultValue check above. But reglas's `status` key has a
+// NON-empty default ('active'), where '' is a distinct, meaningful explicit
+// value ("todos" — see sanitizeRulesParams' status handling) that must
+// round-trip through the URL, not be silently dropped back to the default.
+function serializeParams(state, defaults) {
+  const merged = { ...defaults, ...state }
+  const params = new URLSearchParams()
+  for (const [key, defaultValue] of Object.entries(defaults)) {
+    const value = merged[key]
+    if (value == null || value === defaultValue) continue
+    params.set(key, typeof value === 'boolean' ? (value ? '1' : '0') : String(value))
+  }
+  return params
+}
+
+// Parses a raw location.hash string (e.g. "#/reglas?rule=42",
+// "#/crear-evento?venue=abc", "#/venues-catalog?search=foo", "", "#/", "#foo")
+// into { section, ruleId, eventCatalog, venueCatalog, rulesScreen }. Never
+// throws — always returns a valid section id (falls back to DEFAULT_SECTION)
+// so callers don't need their own guarding. eventCatalog/venueCatalog/
+// rulesScreen are always fully-populated objects (defaults applied)
+// regardless of section, so callers can read them unconditionally; each is
+// only meaningful when `section` is its own owning section.
+//
+// `ruleId` is kept as a top-level field (mirrors rulesScreen.rule) purely for
+// backward compatibility with the pre-existing single-value 'reglas' deep
+// link contract (`?rule=<id>`, predating this loop's fuller rulesScreen
+// state) — every NEW caller should read rulesScreen.rule instead.
 export function parseHash(hash) {
   const raw = (hash ?? '').replace(/^#/, '')
   // Accept both "/section" and "section" (defensive — in case a leading
@@ -168,51 +273,152 @@ export function parseHash(hash) {
   const withoutSlash = raw.startsWith('/') ? raw.slice(1) : raw
 
   if (!withoutSlash) {
-    return { section: DEFAULT_SECTION, ruleId: null, eventCatalog: { ...EVENT_CATALOG_PARAM_DEFAULTS } }
+    return {
+      section: DEFAULT_SECTION,
+      ruleId: null,
+      eventCatalog: { ...EVENT_CATALOG_PARAM_DEFAULTS },
+      venueCatalog: { ...VENUE_CATALOG_PARAM_DEFAULTS },
+      rulesScreen: { ...RULES_PARAM_DEFAULTS },
+    }
   }
 
   const [pathPart, queryPart] = withoutSlash.split('?')
   const section = resolveSection(pathPart)
-
-  let ruleId = null
   const params = new URLSearchParams(queryPart ?? '')
-  if (queryPart) {
-    const r = params.get('rule')
-    if (r) ruleId = r
-  }
 
   const eventCatalog = sanitizeEventCatalogParams(params)
+  const venueCatalog = sanitizeVenueCatalogParams(params)
+  const rulesScreen  = sanitizeRulesParams(params)
 
-  return { section, ruleId, eventCatalog }
+  return { section, ruleId: rulesScreen.rule, eventCatalog, venueCatalog, rulesScreen }
 }
 
 // Serializes back into a hash string, e.g. "#/reglas?rule=42" or
-// "#/crear-evento?venue=abc&origin=manual". Always includes a leading slash.
+// "#/crear-evento?venue=abc&origin=manual" or "#/venues-catalog?search=foo".
+// Always includes a leading slash.
 //
 // Signature kept backward compatible: buildHash(section, ruleId) still works
-// exactly as before for every non-'crear-evento' caller (including all
-// existing 'reglas' deep links). A third, optional `eventCatalog` param
-// carries Event-catalog state and is only serialized when section is
-// 'crear-evento' — passing it for any other section is a no-op.
-export function buildHash(section, ruleId, eventCatalog) {
+// exactly as before for every existing 'reglas' deep-link caller (ruleId is
+// internally folded into the fuller rulesScreen contract). A third,
+// section-owned state object — eventCatalog for 'crear-evento', venueCatalog
+// for 'venues-catalog', or a { ...rulesScreen-shaped } object for 'reglas' —
+// is serialized when passed AND the section owns it; passing it for a
+// non-owning section is a no-op.
+export function buildHash(section, ruleId, sectionState) {
   const safeSection = resolveSection(section)
   const base = `#/${safeSection}`
 
-  if (safeSection === 'reglas' && ruleId != null && ruleId !== '') {
-    return `${base}?rule=${encodeURIComponent(ruleId)}`
+  if (safeSection === 'reglas') {
+    // sectionState (when given) is the fuller rulesScreen contract and takes
+    // priority; the legacy ruleId positional arg is folded in only as its
+    // `rule` key so old two-arg call sites keep working unchanged.
+    const state = sectionState ? { ...sectionState } : (ruleId != null && ruleId !== '' ? { rule: ruleId } : null)
+    if (state) {
+      if (ruleId != null && ruleId !== '' && state.rule == null) state.rule = ruleId
+      const qs = serializeParams(state, RULES_PARAM_DEFAULTS).toString()
+      return qs ? `${base}?${qs}` : base
+    }
+    return base
   }
 
-  if (safeSection === 'crear-evento' && eventCatalog) {
-    const merged = { ...EVENT_CATALOG_PARAM_DEFAULTS, ...eventCatalog }
-    const params = new URLSearchParams()
-    for (const [key, defaultValue] of Object.entries(EVENT_CATALOG_PARAM_DEFAULTS)) {
-      const value = merged[key]
-      if (value == null || value === '' || value === defaultValue) continue
-      params.set(key, value)
-    }
-    const qs = params.toString()
+  if (safeSection === 'crear-evento' && sectionState) {
+    const qs = serializeParams(sectionState, EVENT_CATALOG_PARAM_DEFAULTS).toString()
+    return qs ? `${base}?${qs}` : base
+  }
+
+  if (safeSection === 'venues-catalog' && sectionState) {
+    const qs = serializeParams(sectionState, VENUE_CATALOG_PARAM_DEFAULTS).toString()
     return qs ? `${base}?${qs}` : base
   }
 
   return base
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar navigation-state memory (nav-state loop) — sessionStorage only.
+//
+// Contract:
+//   URL/hash        = canonical state for the CURRENT destination (unchanged
+//                      from before this loop — parseHash/buildHash above).
+//   sessionStorage   = last-known query string PER destination during the
+//                      browser SESSION (cleared on tab close, per-tab, never
+//                      synced to an account — not a saved-view feature).
+//
+// Restoration only happens when the sidebar is clicked into a section with
+// NO explicit query string already present in the destination hash — an
+// explicit deep link always wins and is never overwritten by a remembered
+// state (see rememberedHashFor's caller in App.jsx's goToSection). On
+// reload, the current URL is used as-is; this module is never consulted
+// during the initial parseHash(window.location.hash) call.
+//
+// Deliberately NOT stored: which record is selected/open (event/venue/rule
+// ids in the query ARE part of the remembered querystring today, same as
+// every other filter key — but the actual "you're inside a detail panel"
+// UI mode is not separately tracked here; it simply falls out of whichever
+// query string was remembered, same as any other param).
+//
+// This is intentionally a single, tiny, section-id-keyed key/value store —
+// not a generic app-state serialization framework. Only the section ids
+// that actually own persisted query state need to call this.
+const NAV_STATE_STORAGE_PREFIX = 'workbench:navstate:'
+
+function storageAvailable() {
+  try {
+    return typeof window !== 'undefined' && !!window.sessionStorage
+  } catch {
+    return false // sessionStorage access can throw in locked-down contexts (privacy mode, iframes)
+  }
+}
+
+// Remembers the given hash query string (e.g. "search=camilo&visibility=hidden")
+// for `sectionId`. Called after every state-changing update on a section that
+// owns persisted query state — mirrors the existing "push to URL on every
+// filter change" calls already made for crear-evento.
+export function rememberSectionQuery(sectionId, queryString) {
+  if (!storageAvailable()) return
+  try {
+    window.sessionStorage.setItem(NAV_STATE_STORAGE_PREFIX + sectionId, queryString ?? '')
+  } catch {
+    // Storage full/unavailable — remembering state is a convenience, never
+    // a hard requirement, so failures here are silently swallowed.
+  }
+}
+
+// Returns the remembered query string for `sectionId`, or null if none was
+// ever recorded this session. Callers combine this with the section's own
+// PARAM_DEFAULTS + sanitize function to turn it back into real state, the
+// same way parseHash does for a real URL query string.
+export function recallSectionQuery(sectionId) {
+  if (!storageAvailable()) return null
+  try {
+    const v = window.sessionStorage.getItem(NAV_STATE_STORAGE_PREFIX + sectionId)
+    return v === null ? null : v
+  } catch {
+    return null
+  }
+}
+
+// Sections whose query-string IS the state a sidebar click should restore.
+// 'reglas' deliberately uses its fuller rulesScreen contract here (not just
+// the legacy single ?rule= deep link) — sidebar restoration always operates
+// on the full per-section state object.
+const RESTORABLE_SECTIONS = new Set(['crear-evento', 'venues-catalog', 'reglas'])
+
+// The actual restoration decision (nav-state loop §A/§J): given a sidebar
+// navigation to `sectionId` with no explicit query string supplied by the
+// caller, resolve the hash to navigate to — recalling last-known state for
+// that section if any was remembered this session, otherwise the section's
+// bare defaults. An explicit `explicitQueryString` (non-empty) always wins
+// and is returned as-is, NEVER overwritten by a remembered state — this is
+// the deep-link-precedence guarantee.
+export function resolveHashForSection(sectionId, explicitQueryString) {
+  const safeSection = resolveSection(sectionId)
+  const base = `#/${safeSection}`
+
+  if (explicitQueryString) return `${base}?${explicitQueryString}`
+  if (!RESTORABLE_SECTIONS.has(safeSection)) return base
+
+  const recalled = recallSectionQuery(safeSection)
+  if (!recalled) return base
+  return `${base}?${recalled}`
 }

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { adminFetch, VenuePicker, statusBadge, EventDetail, CreateForm } from './EventCreateForm.jsx'
+import { SortableHeader, RowSelectionCheckbox, ActionsMenu, SearchInput } from './table-shell.jsx'
 
 // ---------------------------------------------------------------------------
 // EventCatalog — Loop 2: Unified Event Catalog (read-only for provider
@@ -182,12 +183,19 @@ function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoadin
 
   return (
     <div className="border-b border-gray-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2 flex-shrink-0">
-      <input
-        type="text"
+      <SearchInput
         value={searchDraft}
-        onChange={e => { setSearchDraft(e.target.value); commitSearch(e.target.value) }}
+        onChange={v => {
+          setSearchDraft(v)
+          // Clearing (§B) skips the debounce — an explicit clear-X click is
+          // a deliberate action, not mid-typing, so it should apply
+          // immediately rather than waiting out the same 300ms debounce
+          // used for keystrokes.
+          if (v === '') { if (debounceRef.current) clearTimeout(debounceRef.current); onChange({ search: '' }) }
+          else commitSearch(v)
+        }}
         placeholder="Buscar por título…"
-        className="text-xs border border-gray-300 rounded px-2 py-1.5 w-48 focus:outline-none focus:border-blue-400"
+        className="w-48"
       />
 
       <select
@@ -314,105 +322,21 @@ function ActiveFilterChips({ filters, venueLabel }) {
 
 // ─── Small reusable primitives (Loop 1A §11 — deliberately tiny) ───────────
 //
-// Each exists because the SAME behavior is needed in at least two places
-// (desktop table header sorting is one concern reused across 6 columns;
-// row-level and bulk hide/unhide share one mutation shape; the responsive
-// shell toggles between exactly two renderings of the same data). None of
-// these grow into a framework — see §18 (complexity review) in the PR
-// report for the explicit "removable without losing behavior" check.
+// SortableHeader/RowSelectionCheckbox/ActionsMenu now live in table-shell.jsx
+// (extracted in the nav-state loop once VenueCatalog.jsx needed the exact
+// same behavior — a real second consumer, not built ahead of need). Only the
+// event-specific action LIST stays here.
 
-// SortableHeader — used by all 6 sortable desktop <th>s. Click cycles
-// unsorted→asc→desc→asc (there's no true "unsorted" state once a column has
-// been clicked, since the backend always orders by *something*; the visual
-// arrow simply reflects whichever column/direction is currently active).
-function SortableHeader({ label, sortKey, currentSort, onSort }) {
-  const isActive = currentSort.startsWith(sortKey + '_')
-  const isAsc = currentSort === `${sortKey}_asc`
-  const nextSort = isActive && isAsc ? `${sortKey}_desc` : `${sortKey}_asc`
-  return (
-    <th
-      onClick={() => onSort(nextSort)}
-      className="px-2 py-2 text-left font-semibold text-gray-500 cursor-pointer select-none hover:text-gray-700 whitespace-nowrap"
-      title={`Ordenar por ${label}`}
-    >
-      {label}{' '}
-      <span className="text-gray-300">
-        {isActive ? (isAsc ? '▲' : '▼') : '↕'}
-      </span>
-    </th>
-  )
-}
-
-// RowSelectionCheckbox — identical markup/stopPropagation contract needed
-// both in the per-row checkbox and the header "select all on this page"
-// checkbox (§7 — select-all is page-scoped only).
-function RowSelectionCheckbox({ checked, onChange, indeterminate, label }) {
-  const ref = useRef(null)
-  useEffect(() => { if (ref.current) ref.current.indeterminate = !!indeterminate }, [indeterminate])
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={checked}
-      onChange={onChange}
-      onClick={e => e.stopPropagation()}
-      aria-label={label}
-      className="w-3.5 h-3.5 cursor-pointer"
-    />
-  )
-}
-
-// RowActionsMenu — the compact "···" menu (§3/§6). Shared verbatim between
-// the desktop table row and the mobile card, both of which offer identical
-// actions (Open / Ocultar / Volver a mostrar).
-function RowActionsMenu({ event, onOpen, onHide, onUnhide, busy }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef(null)
-
-  useEffect(() => {
-    if (!open) return
-    function onDocClick(e) { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
-    document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
-  }, [open])
-
-  return (
-    <div ref={ref} className="relative inline-block" onClick={e => e.stopPropagation()}>
-      <button
-        onClick={() => setOpen(v => !v)}
-        disabled={busy}
-        className="px-1.5 py-0.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-40"
-        title="Acciones"
-      >
-        ···
-      </button>
-      {open && (
-        <div className="absolute right-0 z-10 mt-1 w-40 bg-white border border-gray-200 rounded shadow-lg text-xs py-1">
-          <button
-            onClick={() => { setOpen(false); onOpen(event.id) }}
-            className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
-          >
-            Abrir evento
-          </button>
-          {event.hidden_at ? (
-            <button
-              onClick={() => { setOpen(false); onUnhide(event.id) }}
-              className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
-            >
-              Volver a mostrar
-            </button>
-          ) : (
-            <button
-              onClick={() => { setOpen(false); onHide(event.id) }}
-              className="w-full text-left px-3 py-1.5 hover:bg-gray-50"
-            >
-              Ocultar
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  )
+// EventActionsMenu — adapts the shared ActionsMenu to Events' Open/Ocultar/
+// Volver-a-mostrar action set.
+function EventActionsMenu({ event, onOpen, onHide, onUnhide, busy }) {
+  const actions = [
+    { label: 'Abrir evento', onClick: () => onOpen(event.id) },
+    event.hidden_at
+      ? { label: 'Volver a mostrar', onClick: () => onUnhide(event.id) }
+      : { label: 'Ocultar', onClick: () => onHide(event.id) },
+  ]
+  return <ActionsMenu actions={actions} busy={busy} />
 }
 
 // BulkActionBar — appears only when selection is non-empty (§7).
@@ -503,7 +427,7 @@ function EventTableRow({ event, onSelect, selected, isChecked, onToggleCheck, on
         <EventBadges event={event} />
       </td>
       <td className="px-2 py-2 align-top text-right">
-        <RowActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
+        <EventActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
       </td>
     </tr>
   )
@@ -538,7 +462,7 @@ function EventCard({ event, onSelect, onHide, onUnhide, busyId }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
           <span className="font-semibold text-gray-900 text-xs leading-snug">{event.title}</span>
-          <RowActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
+          <EventActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy} />
         </div>
         <div className="text-[11px] text-gray-500 mt-1 font-mono">
           {fmtDate(event.year, event.month, event.day)}{event.start_time ? ` ${event.start_time.slice(0, 5)}` : ''}

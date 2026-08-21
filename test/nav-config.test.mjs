@@ -4,6 +4,7 @@ import {
   DEFAULT_SECTION, SECTIONS, GROUPS,
   isValidSection, resolveSection, sectionMeta, groupMeta,
   parseHash, buildHash,
+  rememberSectionQuery, recallSectionQuery, resolveHashForSection,
 } from '../src/nav-config.js'
 
 describe('nav-config: static structure', () => {
@@ -97,41 +98,56 @@ const DEFAULT_EVENT_CATALOG = {
   temporal: 'upcoming', date_from: '', date_to: '', sort: 'date_asc',
 }
 
+// Loop 1A (nav-state loop) — venues-catalog and reglas gained the same
+// fully-populated-object contract eventCatalog already had.
+const DEFAULT_VENUE_CATALOG = {
+  search: '', city: '', status: 'active', noCity: false, drift: false, order: 'events', venue: null, page: 0,
+}
+const DEFAULT_RULES_SCREEN = {
+  q: '', provider: '', scope: '', status: 'active', page: 0, rule: null,
+}
+
+// Every parseHash() result now carries eventCatalog/venueCatalog/rulesScreen
+// together, always fully populated regardless of which section is active.
+function withDefaults(section, ruleId) {
+  return { section, ruleId, eventCatalog: DEFAULT_EVENT_CATALOG, venueCatalog: DEFAULT_VENUE_CATALOG, rulesScreen: { ...DEFAULT_RULES_SCREEN, rule: ruleId } }
+}
+
 describe('nav-config: parseHash', () => {
   test('empty/missing hash resolves to default section', () => {
-    assert.deepEqual(parseHash(''), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash(undefined), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash(null), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash('#'), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash('#/'), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash(''), withDefaults(DEFAULT_SECTION, null))
+    assert.deepEqual(parseHash(undefined), withDefaults(DEFAULT_SECTION, null))
+    assert.deepEqual(parseHash(null), withDefaults(DEFAULT_SECTION, null))
+    assert.deepEqual(parseHash('#'), withDefaults(DEFAULT_SECTION, null))
+    assert.deepEqual(parseHash('#/'), withDefaults(DEFAULT_SECTION, null))
   })
 
   test('parses a plain section hash', () => {
-    assert.deepEqual(parseHash('#/conflicts'), { section: 'conflicts', ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash('#/venues-catalog'), { section: 'venues-catalog', ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/conflicts'), withDefaults('conflicts', null))
+    assert.deepEqual(parseHash('#/venues-catalog'), withDefaults('venues-catalog', null))
   })
 
   test('parses hash without leading slash defensively', () => {
-    assert.deepEqual(parseHash('#conflicts'), { section: 'conflicts', ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#conflicts'), withDefaults('conflicts', null))
   })
 
   test('invalid section in hash falls back to dashboard', () => {
-    assert.deepEqual(parseHash('#/not-a-real-section'), { section: DEFAULT_SECTION, ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/not-a-real-section'), withDefaults(DEFAULT_SECTION, null))
   })
 
   test('parses rule deep link query param', () => {
-    assert.deepEqual(parseHash('#/reglas?rule=42'), { section: 'reglas', ruleId: '42', eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/reglas?rule=42'), withDefaults('reglas', '42'))
   })
 
   test('rule param ignored on sections other than reglas (still parsed, harmless)', () => {
     // parseHash itself is permissive; it's buildHash / the consumer's job to
     // only honor ruleId when section === 'reglas'.
-    assert.deepEqual(parseHash('#/conflicts?rule=42'), { section: 'conflicts', ruleId: '42', eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/conflicts?rule=42'), withDefaults('conflicts', '42'))
   })
 
   test('missing rule value yields null ruleId', () => {
-    assert.deepEqual(parseHash('#/reglas?rule='), { section: 'reglas', ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
-    assert.deepEqual(parseHash('#/reglas'), { section: 'reglas', ruleId: null, eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/reglas?rule='), withDefaults('reglas', null))
+    assert.deepEqual(parseHash('#/reglas'), withDefaults('reglas', null))
   })
 })
 
@@ -301,7 +317,7 @@ describe('nav-config: buildHash', () => {
 
   test('round-trips through parseHash', () => {
     const hash = buildHash('reglas', '99')
-    assert.deepEqual(parseHash(hash), { section: 'reglas', ruleId: '99', eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash(hash), withDefaults('reglas', '99'))
   })
 })
 
@@ -428,10 +444,215 @@ describe('nav-config: buildHash — Event catalog state (crear-evento)', () => {
 
   test('canonical-rule deep link is unaffected by provider/status/sort additions', () => {
     assert.equal(buildHash('reglas', '42'), '#/reglas?rule=42')
-    assert.deepEqual(parseHash('#/reglas?rule=42'), { section: 'reglas', ruleId: '42', eventCatalog: DEFAULT_EVENT_CATALOG })
+    assert.deepEqual(parseHash('#/reglas?rule=42'), withDefaults('reglas', '42'))
   })
 
   test('provider/status/sort params ignored on non-crear-evento sections', () => {
     assert.equal(buildHash('conflicts', null, { provider: 'ticketmaster', status: 'draft', sort: 'date_desc' }), '#/conflicts')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Loop 1A (nav-state loop) — venues-catalog query-param contract
+// ---------------------------------------------------------------------------
+describe('nav-config: parseHash — Venue catalog state (venues-catalog)', () => {
+  test('no query params yields all defaults', () => {
+    assert.deepEqual(parseHash('#/venues-catalog').venueCatalog, DEFAULT_VENUE_CATALOG)
+  })
+
+  test('parses search/city/status/order', () => {
+    const { venueCatalog } = parseHash('#/venues-catalog?search=teatro&city=C%C3%B3rdoba&status=merged&order=name')
+    assert.equal(venueCatalog.search, 'teatro')
+    assert.equal(venueCatalog.city, 'Córdoba')
+    assert.equal(venueCatalog.status, 'merged')
+    assert.equal(venueCatalog.order, 'name')
+  })
+
+  test('invalid status/order fall back to defaults, never throw', () => {
+    assert.equal(parseHash('#/venues-catalog?status=bogus').venueCatalog.status, 'active')
+    assert.equal(parseHash('#/venues-catalog?order=bogus').venueCatalog.order, 'events')
+  })
+
+  test('noCity/drift booleans parse from "1", default false', () => {
+    assert.equal(parseHash('#/venues-catalog?noCity=1').venueCatalog.noCity, true)
+    assert.equal(parseHash('#/venues-catalog?drift=1').venueCatalog.drift, true)
+    assert.equal(parseHash('#/venues-catalog').venueCatalog.noCity, false)
+    assert.equal(parseHash('#/venues-catalog').venueCatalog.drift, false)
+  })
+
+  test('parses selected venue id and page', () => {
+    const { venueCatalog } = parseHash('#/venues-catalog?venue=abc-123&page=3')
+    assert.equal(venueCatalog.venue, 'abc-123')
+    assert.equal(venueCatalog.page, 3)
+  })
+
+  test('negative or non-numeric page falls back to 0', () => {
+    assert.equal(parseHash('#/venues-catalog?page=-5').venueCatalog.page, 0)
+    assert.equal(parseHash('#/venues-catalog?page=abc').venueCatalog.page, 0)
+  })
+})
+
+describe('nav-config: buildHash — Venue catalog state (venues-catalog)', () => {
+  test('all-default venueCatalog produces a bare section hash', () => {
+    assert.equal(buildHash('venues-catalog', null, DEFAULT_VENUE_CATALOG), '#/venues-catalog')
+  })
+
+  test('search + status serialize together', () => {
+    const hash = buildHash('venues-catalog', null, { search: 'teatro', status: 'merged' })
+    assert.equal(hash, '#/venues-catalog?search=teatro&status=merged')
+  })
+
+  test('boolean toggles serialize as 1', () => {
+    assert.equal(buildHash('venues-catalog', null, { noCity: true }), '#/venues-catalog?noCity=1')
+    assert.equal(buildHash('venues-catalog', null, { drift: true }), '#/venues-catalog?drift=1')
+  })
+
+  test('round-trips through parseHash', () => {
+    const hash = buildHash('venues-catalog', null, { search: 'foo', city: 'Rosario', order: 'city', page: 2 })
+    const { venueCatalog } = parseHash(hash)
+    assert.equal(venueCatalog.search, 'foo')
+    assert.equal(venueCatalog.city, 'Rosario')
+    assert.equal(venueCatalog.order, 'city')
+    assert.equal(venueCatalog.page, 2)
+  })
+
+  test('venueCatalog state ignored on non-venues-catalog sections', () => {
+    assert.equal(buildHash('conflicts', null, { search: 'foo' }), '#/conflicts')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Loop 1A (nav-state loop) — reglas full query-param contract (superset of
+// the pre-existing single ?rule= deep link)
+// ---------------------------------------------------------------------------
+describe('nav-config: parseHash — Rules screen state (reglas)', () => {
+  test('no query params yields all defaults', () => {
+    assert.deepEqual(parseHash('#/reglas').rulesScreen, DEFAULT_RULES_SCREEN)
+  })
+
+  test('parses q/provider/scope/status/page together', () => {
+    const { rulesScreen } = parseHash('#/reglas?q=Palermo&provider=ticketmaster&scope=global&status=disabled&page=2')
+    assert.equal(rulesScreen.q, 'Palermo')
+    assert.equal(rulesScreen.provider, 'ticketmaster')
+    assert.equal(rulesScreen.scope, 'global')
+    assert.equal(rulesScreen.status, 'disabled')
+    assert.equal(rulesScreen.page, 2)
+  })
+
+  test('invalid scope/status fall back to defaults', () => {
+    assert.equal(parseHash('#/reglas?scope=bogus').rulesScreen.scope, '')
+    assert.equal(parseHash('#/reglas?status=bogus').rulesScreen.status, 'active')
+  })
+
+  test('status="" (explicit "todos") is honored, not coerced to the active default', () => {
+    assert.equal(parseHash('#/reglas?status=').rulesScreen.status, '')
+  })
+
+  test('the legacy single ?rule= deep link still populates rulesScreen.rule', () => {
+    assert.equal(parseHash('#/reglas?rule=42').rulesScreen.rule, '42')
+  })
+})
+
+describe('nav-config: buildHash — Rules screen state (reglas)', () => {
+  test('legacy 2-arg call (section, ruleId) still works exactly as before', () => {
+    assert.equal(buildHash('reglas', '42'), '#/reglas?rule=42')
+    assert.equal(buildHash('reglas', null), '#/reglas')
+  })
+
+  test('fuller rulesScreen state object serializes all non-default keys', () => {
+    const hash = buildHash('reglas', null, { q: 'Palermo', provider: 'ticketmaster', page: 1 })
+    assert.equal(hash, '#/reglas?q=Palermo&provider=ticketmaster&page=1')
+  })
+
+  test('round-trips through parseHash', () => {
+    const hash = buildHash('reglas', null, { q: 'foo', scope: 'provider', status: '', page: 3, rule: '7' })
+    const { rulesScreen } = parseHash(hash)
+    assert.equal(rulesScreen.q, 'foo')
+    assert.equal(rulesScreen.scope, 'provider')
+    assert.equal(rulesScreen.status, '')
+    assert.equal(rulesScreen.page, 3)
+    assert.equal(rulesScreen.rule, '7')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Loop 1A (nav-state loop) — sessionStorage remember/recall + the
+// resolveHashForSection restoration decision (URL-explicit always wins).
+// ---------------------------------------------------------------------------
+describe('nav-config: rememberSectionQuery / recallSectionQuery / resolveHashForSection', () => {
+  // Minimal in-memory sessionStorage stand-in — this test file runs under
+  // plain `node --test`, no jsdom/browser globals available.
+  function installFakeSessionStorage() {
+    const store = new Map()
+    globalThis.window = globalThis.window ?? {}
+    globalThis.window.sessionStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)) },
+      removeItem: (k) => { store.delete(k) },
+    }
+    return () => { delete globalThis.window.sessionStorage }
+  }
+
+  test('recallSectionQuery returns null when nothing was ever remembered', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      assert.equal(recallSectionQuery('venues-catalog'), null)
+    } finally { cleanup() }
+  })
+
+  test('remember then recall round-trips the exact query string', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo&visibility=hidden')
+      assert.equal(recallSectionQuery('crear-evento'), 'search=camilo&visibility=hidden')
+    } finally { cleanup() }
+  })
+
+  test('sections are remembered independently — no cross-contamination', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo')
+      rememberSectionQuery('venues-catalog', 'search=teatro')
+      assert.equal(recallSectionQuery('crear-evento'), 'search=camilo')
+      assert.equal(recallSectionQuery('venues-catalog'), 'search=teatro')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: no remembered state and no explicit query yields bare section hash', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      assert.equal(resolveHashForSection('venues-catalog', ''), '#/venues-catalog')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: restores remembered state when no explicit query is given', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo&visibility=hidden')
+      assert.equal(resolveHashForSection('crear-evento', ''), '#/crear-evento?search=camilo&visibility=hidden')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: explicit query ALWAYS wins over remembered state (deep-link precedence)', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo')
+      assert.equal(resolveHashForSection('crear-evento', 'search=quality'), '#/crear-evento?search=quality')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: non-restorable sections (e.g. conflicts) never consult memory', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('conflicts', 'trustFilter=high') // even if something wrote here directly
+      assert.equal(resolveHashForSection('conflicts', ''), '#/conflicts')
+    } finally { cleanup() }
+  })
+
+  test('when sessionStorage is unavailable, everything degrades to safe no-ops', () => {
+    // No installFakeSessionStorage() call — window.sessionStorage genuinely absent.
+    assert.equal(recallSectionQuery('crear-evento'), null)
+    rememberSectionQuery('crear-evento', 'search=x') // must not throw
+    assert.equal(resolveHashForSection('crear-evento', ''), '#/crear-evento')
   })
 })
