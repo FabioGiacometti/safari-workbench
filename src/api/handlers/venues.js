@@ -10,6 +10,45 @@ const VALID_ORDER       = ['events', 'name', 'city']
 const DEFAULT_LIMIT     = 100
 const MAX_LIMIT         = 200
 
+// Escapes PostgREST ilike wildcards (mirrors events.js's escapeIlike — kept
+// as a separate small copy rather than a shared import, same reasoning as
+// events.js's own parseMultiValue: this module doesn't otherwise import
+// from events.js, and the two handlers are intentionally decoupled).
+export function escapeIlike(term) {
+  return term.replace(/[%_]/g, c => `\\${c}`)
+}
+
+// Comma-joined multi-value query param → deduped, trimmed array (UX loop 3
+// — filter chips; mirrors nav-config.js's decodeMultiValue on the frontend).
+export function parseMultiValue(raw, maxItems, maxLen) {
+  if (!raw) return []
+  const seen = new Set()
+  const out = []
+  for (const part of String(raw).split(',')) {
+    const v = part.trim().slice(0, maxLen)
+    if (!v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+// Builds a safe .or() filter string ORing multiple ilike conditions on one
+// column. Only escapeIlike'd wildcards reach the pattern itself; comma and
+// parenthesis — the two characters with syntactic meaning in a PostgREST
+// .or() expression — are stripped from each term before it's placed in the
+// expression, so a search/city term can never inject additional filter
+// clauses (the same risk conflicts.js's geo-entity search avoids by using
+// two separate .ilike() calls instead of .or() — .or() is used here only
+// because these terms need to OR-combine, and the injection-relevant
+// characters are neutralized directly rather than avoiding .or() entirely).
+export function buildIlikeOrExpr(column, terms) {
+  return terms
+    .map(t => `${column}.ilike.%${escapeIlike(t).replace(/[,()]/g, '')}%`)
+    .join(',')
+}
+
 export async function search(req, res, _user) {
   const q = (req.query.q ?? '').trim()
   const limit = Math.min(parseInt(req.query.limit ?? '20', 10) || 20, 50)
@@ -144,16 +183,18 @@ export async function duplicates(req, res, _user) {
 
 // GET /api/admin/venues
 export async function list(req, res, _user) {
-  const search = (req.query.search ?? '').trim()
-  const city   = (req.query.city ?? '').trim()
+  // search/city: multiple comma-joined values combine with OR within the
+  // dimension (UX loop 3 — same product rule as Events' provider/status,
+  // "different dimensions AND, same dimension values OR"). A single value
+  // round-trips exactly as before (one ilike condition either way).
+  const search = parseMultiValue(req.query.search, 10, MAX_FILTER_LEN)
+  const city   = parseMultiValue(req.query.city, 10, MAX_FILTER_LEN)
   const noCity = req.query.no_city === 'true' || req.query.no_city === '1'
   const status = req.query.status ?? 'active'
   const order  = req.query.order ?? 'events'
 
   if (!VALID_LIST_STATUS.includes(status)) return badRequest(res, 'invalid_status')
   if (!VALID_ORDER.includes(order))        return badRequest(res, 'invalid_order')
-  if (search.length > MAX_FILTER_LEN)      return badRequest(res, 'search_too_long')
-  if (city.length > MAX_FILTER_LEN)        return badRequest(res, 'city_too_long')
 
   let limit  = parseInt(req.query.limit ?? String(DEFAULT_LIMIT), 10)
   let offset = parseInt(req.query.offset ?? '0', 10)
@@ -167,8 +208,10 @@ export async function list(req, res, _user) {
     .select('*', { count: 'exact' })
     .range(offset, offset + limit - 1)
 
-  if (search)              q = q.ilike('canonical_name', `%${search}%`)
-  if (city)                q = q.ilike('city', `%${city}%`)
+  if (search.length === 1) q = q.ilike('canonical_name', `%${escapeIlike(search[0])}%`)
+  else if (search.length > 1) q = q.or(buildIlikeOrExpr('canonical_name', search))
+  if (city.length === 1) q = q.ilike('city', `%${escapeIlike(city[0])}%`)
+  else if (city.length > 1) q = q.or(buildIlikeOrExpr('city', city))
   if (noCity)              q = q.is('city', null)
   if (status === 'active') q = q.is('merged_into', null)
   if (status === 'merged') q = q.not('merged_into', 'is', null)

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
+import { ActionsMenu, SearchInput, collectionStatus } from './table-shell.jsx'
 
 // ---------------------------------------------------------------------------
 // Spanish copy
@@ -124,41 +125,80 @@ function GlobalWarningBadge() {
 }
 
 // ---------------------------------------------------------------------------
-// RuleRow — single list item
+// RuleTableRow / RuleCard — Loop 1A nav-state loop: Event Catalog's
+// data-table pattern applied to Canonical Rules (§E — strong candidate per
+// the audit: already a broad collection with search/filters/pagination and
+// a clean, small, already-server-sorted-by-updated_at data contract).
+// Columns: Reported value, Canonical target, Provider, Scope, Status,
+// Updated, Actions — all fields formatRule() (rules.js) already returns, no
+// invented fields. No row selection/bulk actions — no current bulk
+// operation exists for rules (disable/enable/correct are all per-rule,
+// each requiring its own reason/confirmation), so none was added.
 // ---------------------------------------------------------------------------
 
-function RuleRow({ rule, isSelected, onClick }) {
+function RuleTableRow({ rule, onSelect }) {
   return (
-    <button
+    <tr
       data-testid={`rule-row-${rule.id}`}
-      onClick={onClick}
-      className={[
-        'w-full text-left px-4 py-3 border-b border-gray-200 hover:bg-gray-50 transition-colors',
-        isSelected ? 'bg-blue-50 border-l-2 border-l-blue-500' : 'border-l-2 border-l-transparent',
-        rule.status === 'disabled' ? 'opacity-60' : '',
-      ].join(' ')}
+      onClick={() => onSelect(rule)}
+      className={`cursor-pointer hover:bg-gray-50 border-b border-gray-100 ${rule.status === 'disabled' ? 'opacity-60' : ''}`}
     >
-      <div className="flex items-start gap-2 mb-1">
-        <span className="text-gray-900 font-semibold truncate flex-1 text-xs">
+      <td className="px-2 py-2 align-top max-w-xs">
+        <span className="font-semibold text-gray-900 truncate block">
           {rule.reported_value || <span className="italic text-gray-400">(vacío)</span>}
         </span>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          {rule.scope === 'global' && <GlobalWarningBadge />}
-          <StatusBadge status={rule.status} />
-        </div>
+      </td>
+      <td className="px-2 py-2 align-top text-gray-700 max-w-xs truncate">
+        {rule.entity_name ?? rule.entity_id ?? '—'}
+        {rule.entity_level && <span className="text-gray-400"> · {rule.entity_level}</span>}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-500">
+        {rule.scope === 'global' ? COPY.allProviders : (rule.provider ?? '—')}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">
+        {rule.scope === 'global' ? <GlobalWarningBadge /> : <span className="text-gray-400 text-xs">proveedor</span>}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap"><StatusBadge status={rule.status} /></td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-400">{fmtDate(rule.updated_at)}</td>
+      <td className="px-2 py-2 align-top text-right">
+        <ActionsMenu actions={[{ label: 'Abrir regla', onClick: () => onSelect(rule) }]} />
+      </td>
+    </tr>
+  )
+}
+
+function RuleCard({ rule, onSelect }) {
+  // div[role=button] rather than <button>: ActionsMenu below renders its own
+  // <button> — a <button> descendant of a <button> is invalid HTML. Same
+  // pattern App.jsx's ClusterItem already established.
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-testid={`rule-row-${rule.id}`}
+      onClick={() => onSelect(rule)}
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(rule) }}
+      className={`w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer ${rule.status === 'disabled' ? 'opacity-60' : ''}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="font-semibold text-gray-900 text-xs leading-snug">
+          {rule.reported_value || <span className="italic text-gray-400">(vacío)</span>}
+        </span>
+        <ActionsMenu actions={[{ label: 'Abrir regla', onClick: () => onSelect(rule) }]} />
       </div>
-      <div className="flex items-center gap-2 text-xs text-gray-500 flex-wrap">
-        <span className="font-medium text-gray-700">{rule.entity_name ?? rule.entity_id ?? '—'}</span>
-        {rule.entity_level && <span className="text-gray-400">· {rule.entity_level}</span>}
-        {rule.entity_country && <span className="text-gray-400">{rule.entity_country}</span>}
+      <div className="text-[11px] text-gray-500 mt-1">
+        → {rule.entity_name ?? rule.entity_id ?? '—'}
       </div>
-      <div className="flex items-center gap-2 text-xs text-gray-400 mt-0.5">
-        <span>{rule.scope === 'global' ? COPY.allProviders : (rule.provider ?? '—')}</span>
-        <span>·</span>
-        <span>{fmtDate(rule.updated_at)}</span>
-        {rule.updated_by && <span>· {rule.updated_by}</span>}
+      <div className="text-[11px] text-gray-400 mt-0.5">
+        {rule.scope === 'global' ? COPY.allProviders : (rule.provider ?? '—')}
+        {rule.entity_level && ` · ${rule.entity_level}`}
       </div>
-    </button>
+      <div className="flex items-center gap-1.5 mt-1.5">
+        {rule.scope === 'global' && <GlobalWarningBadge />}
+        <StatusBadge status={rule.status} />
+        <span className="text-[10px] text-gray-400 ml-auto">{fmtDate(rule.updated_at)}</span>
+      </div>
+    </div>
   )
 }
 
@@ -562,59 +602,77 @@ function Row2({ label, value }) {
 // RulesScreen
 // ---------------------------------------------------------------------------
 
-export default function RulesScreen({ apiFetch, initialRuleId }) {
+// `filters` shape matches nav-config.js's RULES_PARAM_DEFAULTS:
+//   { q, provider, scope, status, page, rule }
+// URL-persisted the same way EventCatalog/VenueCatalog's filters are
+// (nav-state loop — previously only the selected rule id ever reached the
+// URL; q/provider/scope/status/page were local-only useState).
+export default function RulesScreen({ apiFetch, filters, onFiltersChange }) {
   const [rules, setRules]         = useState([])
   const [total, setTotal]         = useState(0)
-  const [page, setPage]           = useState(0)
   const [loading, setLoading]     = useState(true)
-  const [selectedId, setSelectedId] = useState(initialRuleId ?? null)
   const [selectedRule, setSelectedRule] = useState(null)
+  const [refreshKey, setRefreshKey] = useState(0)
 
-  // Filters
-  const [q, setQ]               = useState('')
-  const [provider, setProvider] = useState('')
-  const [scope, setScope]       = useState('')
-  const [status, setStatus]     = useState('active')
+  const q        = filters.q
+  const provider = filters.provider
+  const scope    = filters.scope
+  const status   = filters.status
+  const page     = filters.page
+  const selectedId = filters.rule
 
   const PAGE_SIZE = 50
-  const debounceRef = useRef(null)
 
-  const load = useCallback(async (params = {}) => {
+  // Debounce q the same way EventCatalog/VenueCatalog do.
+  const [qDraft, setQDraft] = useState(q)
+  const debounceRef = useRef(null)
+  useEffect(() => { setQDraft(q) }, [q])
+
+  function commitQ(value) {
+    setQDraft(value)
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    if (value === '') { onFiltersChange({ q: '', page: 0 }); return }
+    debounceRef.current = setTimeout(() => onFiltersChange({ q: value, page: 0 }), 300)
+  }
+
+  const load = useCallback(async () => {
     setLoading(true)
     const qs = new URLSearchParams()
-    if (params.q        ?? q)        qs.set('q',        params.q        ?? q)
-    if (params.provider ?? provider) qs.set('provider', params.provider ?? provider)
-    if (params.scope    ?? scope)    qs.set('scope',    params.scope    ?? scope)
-    const st = params.status !== undefined ? params.status : status
-    if (st) qs.set('status', st)
-    qs.set('page', String(params.page ?? page))
+    if (q)        qs.set('q', q)
+    if (provider) qs.set('provider', provider)
+    if (scope)    qs.set('scope', scope)
+    if (status)   qs.set('status', status)
+    qs.set('page', String(page))
     try {
       const res = await apiFetch(`rules?${qs}`)
       setRules(res.rules ?? [])
       setTotal(res.total ?? 0)
     } catch { /* ignore */ }
     setLoading(false)
-  }, [q, provider, scope, status, page, apiFetch])
+  }, [q, provider, scope, status, page, apiFetch, refreshKey])
 
-  useEffect(() => { load() }, [])  // initial load
+  useEffect(() => { load() }, [load])
 
-  function handleQChange(val) {
-    setQ(val)
-    setPage(0)
-    clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => load({ q: val, page: 0 }), 300)
-  }
-
-  function handleFilterChange(field, val) {
-    if (field === 'provider') { setProvider(val); setPage(0); load({ provider: val, page: 0 }) }
-    if (field === 'scope')    { setScope(val);    setPage(0); load({ scope: val,    page: 0 }) }
-    if (field === 'status')   { setStatus(val);   setPage(0); load({ status: val,   page: 0 }) }
+  function updateFilter(patch) {
+    // Reset to page 0 on any real filter change — same rule EventCatalog/
+    // VenueCatalog apply (nav-state loop §I: never leave a remembered page
+    // pointing past the end of a freshly-filtered result set).
+    onFiltersChange({ ...patch, page: 0 })
   }
 
   function handleSelectRule(rule) {
-    setSelectedId(rule.id)
     setSelectedRule(rule)
+    onFiltersChange({ rule: rule.id })
   }
+
+  function backToList() {
+    setSelectedRule(null)
+    onFiltersChange({ rule: null })
+    setRefreshKey(k => k + 1) // a disable/enable/correct action may have changed list-relevant fields
+  }
+
+  const totalPages = Math.ceil(total / PAGE_SIZE)
+  const hasNextPage = (page + 1) * PAGE_SIZE < total
 
   if (selectedId) {
     return (
@@ -622,38 +680,29 @@ export default function RulesScreen({ apiFetch, initialRuleId }) {
         <RuleDetail
           ruleId={selectedId}
           apiFetch={apiFetch}
-          initialRule={selectedRule}
-          onBack={() => { setSelectedId(null); setSelectedRule(null); load() }}
+          initialRule={selectedRule?.id === selectedId ? selectedRule : null}
+          onBack={backToList}
         />
       </div>
     )
   }
 
-  const totalPages = Math.ceil(total / PAGE_SIZE)
-
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Filters bar */}
-      <div className="flex gap-2 px-4 py-3 border-b border-gray-200 bg-white flex-shrink-0 flex-wrap">
-        <input
-          type="search"
-          placeholder={COPY.searchPlaceholder}
-          value={q}
-          onChange={e => handleQChange(e.target.value)}
-          className="text-xs border border-gray-300 rounded px-2 py-1.5 w-52 focus:outline-none focus:border-blue-400"
-          data-testid="rules-search"
-        />
+      <div className="flex gap-2 px-4 py-3 border-b border-gray-200 bg-white flex-shrink-0 flex-wrap items-center">
+        <SearchInput value={qDraft} onChange={commitQ} placeholder={COPY.searchPlaceholder} className="w-52" testId="rules-search" />
         <input
           type="text"
           placeholder={COPY.filterProvider}
           value={provider}
-          onChange={e => handleFilterChange('provider', e.target.value)}
+          onChange={e => updateFilter({ provider: e.target.value })}
           className="text-xs border border-gray-300 rounded px-2 py-1.5 w-36 focus:outline-none focus:border-blue-400"
           data-testid="rules-filter-provider"
         />
         <select
           value={scope}
-          onChange={e => handleFilterChange('scope', e.target.value)}
+          onChange={e => updateFilter({ scope: e.target.value })}
           className="text-xs border border-gray-300 rounded px-2 py-1.5 bg-white"
           data-testid="rules-filter-scope"
         >
@@ -663,7 +712,7 @@ export default function RulesScreen({ apiFetch, initialRuleId }) {
         </select>
         <select
           value={status}
-          onChange={e => handleFilterChange('status', e.target.value)}
+          onChange={e => updateFilter({ status: e.target.value })}
           className="text-xs border border-gray-300 rounded px-2 py-1.5 bg-white"
           data-testid="rules-filter-status"
         >
@@ -678,39 +727,46 @@ export default function RulesScreen({ apiFetch, initialRuleId }) {
 
       {/* List */}
       <div className="flex-1 overflow-y-auto bg-white">
-        {loading ? (
-          <div className="px-4 py-6 text-xs text-gray-400 text-center">{COPY.loading}</div>
-        ) : rules.length === 0 ? (
-          <div className="px-4 py-6 text-xs text-gray-400 text-center" data-testid="rules-empty">
-            {COPY.noRules}
-          </div>
-        ) : (
-          rules.map(r => (
-            <RuleRow
-              key={r.id}
-              rule={r}
-              isSelected={selectedId === r.id}
-              onClick={() => handleSelectRule(r)}
-            />
-          ))
+        {collectionStatus({ loading, isEmpty: rules.length === 0, loadingLabel: COPY.loading, emptyLabel: COPY.noRules }) ?? (
+          <>
+            <table className="hidden md:table w-full text-xs border-collapse">
+              <thead className="sticky top-0 bg-white border-b border-gray-200 z-[1]">
+                <tr>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Valor reportado</th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Entidad canónica</th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Proveedor</th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Alcance</th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Estado</th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Actualizado</th>
+                  <th className="px-2 py-2 text-right font-semibold text-gray-500">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rules.map(r => <RuleTableRow key={r.id} rule={r} onSelect={handleSelectRule} />)}
+              </tbody>
+            </table>
+            <div className="md:hidden">
+              {rules.map(r => <RuleCard key={r.id} rule={r} onSelect={handleSelectRule} />)}
+            </div>
+          </>
         )}
       </div>
 
       {/* Pagination */}
-      {totalPages > 1 && (
+      {!loading && rules.length > 0 && (
         <div className="flex items-center justify-between px-4 py-2 border-t border-gray-200 bg-white text-xs text-gray-500 flex-shrink-0">
           <button
-            onClick={() => { const p = page - 1; setPage(p); load({ page: p }) }}
+            onClick={() => onFiltersChange({ page: Math.max(0, page - 1) })}
             disabled={page === 0}
             className="disabled:opacity-40 hover:text-gray-700"
             data-testid="rules-page-prev"
           >
             {COPY.pagePrev}
           </button>
-          <span>Página {page + 1} de {totalPages}</span>
+          <span>Página {page + 1}{totalPages ? ` de ${totalPages}` : ''}</span>
           <button
-            onClick={() => { const p = page + 1; setPage(p); load({ page: p }) }}
-            disabled={page >= totalPages - 1}
+            onClick={() => onFiltersChange({ page: page + 1 })}
+            disabled={!hasNextPage}
             className="disabled:opacity-40 hover:text-gray-700"
             data-testid="rules-page-next"
           >

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { authClient } from './LoginForm.jsx'
+import { FilterByValueAction, CopyButton } from './table-shell.jsx'
 
 // No supabase import — all privileged operations go through /api/admin/*
 //
@@ -187,7 +188,7 @@ function EventList({ onSelect, refreshKey }) {
 // preserves the existing manual-event workflow exactly as-is (Loop 2 must not
 // broaden or alter these behaviors).
 
-export function EventDetail({ eventSummary, onBack, onRefresh }) {
+export function EventDetail({ eventSummary, onBack, onRefresh, onNavigateToVenue, onFilterByValue }) {
   const [event, setEvent]           = useState(null)
   const [audit, setAudit]           = useState([])
   const [loading, setLoading]       = useState(true)
@@ -266,16 +267,73 @@ export function EventDetail({ eventSummary, onBack, onRefresh }) {
         <h2 className="font-bold text-gray-900">{event.title}</h2>
       </div>
 
+      {/* Primary image (§7) — manual events carry a single image_url field
+          (unlike provider events' `media` array — see EventCatalog.jsx's
+          ProviderEventDetail comment on why the two shapes differ). */}
+      {event.image_url && (
+        <div className="mb-4">
+          <img src={event.image_url} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
+          <div className="mt-1 flex items-center gap-2">
+            <span className="text-[10px] text-gray-400 truncate max-w-xs">{event.image_url}</span>
+            <CopyButton value={event.image_url} label="Copiar URL de imagen" />
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
         <span><strong>ID:</strong> <span className="font-mono">{event.id}</span></span>
-        <span><strong>Venue:</strong> {event.venue_name}</span>
-        <span><strong>Fecha:</strong> {dateStr}{event.start_time ? ` ${event.start_time}` : ''}</span>
-        <span><strong>Ciudad:</strong> {event.city}</span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Venue:</strong>{' '}
+          {event.venue_id ? (
+            <>
+              <button onClick={() => onNavigateToVenue?.(event.venue_id)} className="text-blue-600 hover:text-blue-800 hover:underline">
+                {event.venue_name}
+              </button>
+              <FilterByValueAction label={`venue ${event.venue_name}`} onClick={() => onFilterByValue?.({ venue: event.venue_id })} />
+            </>
+          ) : (event.venue_name ?? '—')}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Fecha:</strong> {dateStr}{event.start_time ? ` ${event.start_time}` : ''}
+          <FilterByValueAction label={dateStr} onClick={() => onFilterByValue?.({ date_from: dateStr, date_to: dateStr })} />
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Ciudad:</strong> {event.city}
+          {event.city && <FilterByValueAction label={event.city} onClick={() => onFilterByValue?.({ city: event.city })} />}
+        </span>
         <span><strong>Coords:</strong> {event.lat?.toFixed(4)}, {event.lng?.toFixed(4)}</span>
         <span><strong>Creado por:</strong> {event.created_by}</span>
         {event.published_by && <span><strong>Publicado por:</strong> {event.published_by}</span>}
         {event.cancelled_by && <span><strong>Cancelado por:</strong> {event.cancelled_by}</span>}
       </div>
+
+      {/* Ticket/source URLs (§7) — same two distinct sections as the
+          provider detail panel; manual events can carry both fields too
+          (ALLOWED_UPDATE_FIELDS includes source_url). No public CheSafari
+          Event URL is shown here either — no stable contract exists (see
+          ProviderEventDetail's identical comment). */}
+      {event.ticket_url && (
+        <div className="mb-3">
+          <p className="text-[10px] font-semibold text-gray-400 uppercase mb-1">URL de tickets</p>
+          <div className="flex items-center gap-2">
+            <a href={event.ticket_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-sm">
+              {event.ticket_url}
+            </a>
+            <CopyButton value={event.ticket_url} />
+          </div>
+        </div>
+      )}
+      {event.source_url && (
+        <div className="mb-3">
+          <p className="text-[10px] font-semibold text-gray-400 uppercase mb-1">URL de origen</p>
+          <div className="flex items-center gap-2">
+            <a href={event.source_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-sm">
+              {event.source_url}
+            </a>
+            <CopyButton value={event.source_url} />
+          </div>
+        </div>
+      )}
 
       {msg && <p className="mb-3 text-[11px] text-blue-700 bg-blue-50 px-2 py-1 rounded">{msg}</p>}
 

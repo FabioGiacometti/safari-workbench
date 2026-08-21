@@ -122,6 +122,7 @@ const LIST_COLUMNS = [
   'id', 'title', 'status', 'provider', 'year', 'month', 'day', 'start_time',
   'venue_id', 'venue_name', 'city', 'region',
   'media', 'ticket_url', 'source_url', 'hidden_at',
+  'price_min', 'price_max', 'currency',
   'created_by', 'published_by', 'cancelled_by',
 ].join(', ')
 
@@ -132,7 +133,19 @@ const DEFAULT_LIST_LIMIT = 50
 const UUID_RE            = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VALID_ORIGIN       = ['all', 'manual', 'provider']
 const VALID_TEMPORAL     = ['all', 'upcoming', 'past']
-const VALID_SORT         = ['date_asc', 'date_desc']
+// date_* was the only sort in Loop 2.1. Loop 1A (Event Catalog table) adds
+// one column-scoped asc/desc pair per column the UI can sort by — see list()
+// below for how each key maps to actual .order() calls. Every added key
+// sorts a single plain column already present on `events` (no join, no
+// computed expression) — kept deliberately narrow, not a generic sort DSL.
+const VALID_SORT = [
+  'date_asc', 'date_desc',
+  'venue_asc', 'venue_desc',
+  'city_asc', 'city_desc',
+  'provider_asc', 'provider_desc',
+  'price_asc', 'price_desc',
+  'status_asc', 'status_desc',
+]
 const VALID_VISIBILITY   = ['all', 'visible', 'hidden']
 const MAX_SEARCH_LEN     = 100
 const MAX_PROVIDER_LEN   = 50
@@ -171,6 +184,27 @@ export function parseDateParam(raw) {
 //
 // Returns { error: 'code' } instead of parsed params when the request itself
 // is invalid (currently only the provider+manual-origin combination).
+// Comma-joined multi-value query param → deduped, trimmed, length-capped
+// array. Mirrors nav-config.js's decodeMultiValue (kept as a separate, tiny
+// copy rather than a shared import — this module must stay import-free of
+// the frontend bundle, and the two have slightly different length/count
+// caps per field). Empty/whitespace-only entries are dropped; a bare
+// single value (no comma) round-trips as a 1-element array, so every
+// existing single-value caller/URL keeps working unchanged.
+function parseMultiValue(raw, maxItems, maxLen) {
+  if (!raw) return []
+  const seen = new Set()
+  const out = []
+  for (const part of String(raw).split(',')) {
+    const v = part.trim().slice(0, maxLen)
+    if (!v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
 export function parseListQuery(q) {
   q = q ?? {}
 
@@ -179,8 +213,12 @@ export function parseListQuery(q) {
   const sort       = VALID_SORT.includes(q.sort) ? q.sort : 'date_asc'
   const visibility = VALID_VISIBILITY.includes(q.visibility) ? q.visibility : 'all'
 
-  const search   = (q.search ?? '').trim().slice(0, MAX_SEARCH_LEN)
-  const provider = (q.provider ?? '').trim().slice(0, MAX_PROVIDER_LEN)
+  // search: multiple terms combine with AND (each is its own ilike('title')
+  // call — see applySharedFilters). provider/status: multiple values combine
+  // with OR (a single .in() call each) — see product rule in the UX-loop-3
+  // spec ("different dimensions AND, same dimension OR values").
+  const search   = parseMultiValue(q.search, 10, MAX_SEARCH_LEN)
+  const provider = parseMultiValue(q.provider, 20, MAX_PROVIDER_LEN)
   const city     = (q.city ?? '').trim().slice(0, MAX_CITY_LEN)
   const venueId  = (q.venue_id ?? '').trim()
 
@@ -194,10 +232,9 @@ export function parseListQuery(q) {
   // Unlike origin/temporal/sort, an invalid/unrecognized status value is not
   // silently coerced to a default — it is dropped (filter not applied) so an
   // unrecognized value never accidentally narrows results to zero rows.
-  const rawStatus = (q.status ?? '').trim()
-  const status = VALID_STATUS_VALUES.includes(rawStatus) ? rawStatus : ''
+  const status = parseMultiValue(q.status, 4, 20).filter(s => VALID_STATUS_VALUES.includes(s))
 
-  if (provider && origin === 'manual') return { error: 'provider_filter_incompatible_with_manual_origin' }
+  if (provider.length > 0 && origin === 'manual') return { error: 'provider_filter_incompatible_with_manual_origin' }
 
   let limit  = parseInt(q.limit ?? String(DEFAULT_LIST_LIMIT), 10)
   let offset = parseInt(q.offset ?? '0', 10)
@@ -225,20 +262,46 @@ export function escapeIlike(term) {
 // report). Origin/venue/temporal/date range ARE applied to facets, so facet
 // options always reflect "what's available under the current scope", not
 // "what's available globally regardless of scope".
-function applySharedFilters(query, parsed, skip = {}) {
+export function applySharedFilters(query, parsed, skip = {}) {
   const { origin, temporal, provider, city, venueId, status, visibility, search, dateFrom, dateTo } = parsed
 
   if (!skip.origin) {
     if (origin === 'manual')   query = query.eq('provider', 'manual')
     if (origin === 'provider') query = query.neq('provider', 'manual')
   }
-  if (!skip.provider && provider) query = query.eq('provider', provider)
+  // provider/status: multiple values combine with OR — a single value uses
+  // .eq() (identical SQL to before this loop); 2+ values use .in() (same
+  // "OR within one dimension" pattern already used elsewhere in this
+  // codebase — see venues.js's genre-id lookup and conflicts.js's status
+  // filter — rather than a hand-built .or() filter string).
+  if (!skip.provider && provider?.length > 0) {
+    query = provider.length === 1 ? query.eq('provider', provider[0]) : query.in('provider', provider)
+  }
   if (!skip.venue && venueId)     query = query.eq('venue_id', venueId)
   if (!skip.city && city)         query = query.ilike('city', `%${city}%`)
-  if (!skip.status && status)     query = status === 'none' ? query.is('status', null) : query.eq('status', status)
+  if (!skip.status && status?.length > 0) {
+    // 'none' (status IS NULL) can't be expressed inside .in() — only handle
+    // it specially when it's the SOLE selected value; a status list mixing
+    // 'none' with real statuses is not currently supported (no product
+    // requirement for it, and .in() + .is(null) would need an .or(), which
+    // this codebase deliberately avoids for user-influenced filter values).
+    if (status.length === 1) {
+      query = status[0] === 'none' ? query.is('status', null) : query.eq('status', status[0])
+    } else {
+      query = query.in('status', status.filter(s => s !== 'none'))
+    }
+  }
   if (!skip.visibility && visibility === 'visible') query = query.is('hidden_at', null)
   if (!skip.visibility && visibility === 'hidden')  query = query.not('hidden_at', 'is', null)
-  if (!skip.search && search)     query = query.ilike('title', `%${escapeIlike(search)}%`)
+  // search: multiple terms combine with AND — chaining .ilike('title', …)
+  // more than once on the same query builder AND-combines them (same
+  // established pattern as date_from/date_to below, which already chain two
+  // independent .or() calls that AND together). No search-service, no
+  // full-text-search extension — the smallest extension the existing ilike
+  // contract supports.
+  if (!skip.search) {
+    for (const term of search ?? []) query = query.ilike('title', `%${escapeIlike(term)}%`)
+  }
 
   if (!skip.temporal) {
     const { y, m, d } = todayPartsInBuenosAires()
@@ -330,6 +393,31 @@ async function computeStatusFacets(db, parsed) {
   return { facets: counted.map(({ value, count }) => ({ value, count })).filter(f => f.count > 0) }
 }
 
+// Applies the .order() calls for a given `sort` key. Every non-date key
+// orders by exactly one plain column, nulls last (PostgREST default for
+// ascending; explicit `nullsFirst: false` for descending so an unset venue/
+// price/etc. never jumps to the top of a "highest first" sort), then always
+// falls through to the same date_asc ordering as a secondary key (so rows
+// sharing the same venue/city/provider/price/status still appear in a
+// stable, chronological sub-order) and finally `id` as the last tiebreaker.
+export function applySort(query, sort) {
+  const [key, dir] = sort.split(/_(?=asc$|desc$)/)
+  const ascending = dir !== 'desc'
+
+  if (key === 'venue')    query = query.order('venue_name', { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'city')     query = query.order('city',       { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'provider') query = query.order('provider',   { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'price')    query = query.order('price_min',  { ascending, nullsFirst: !ascending ? false : undefined })
+  if (key === 'status')   query = query.order('status',     { ascending, nullsFirst: !ascending ? false : undefined })
+
+  const dateAscending = key === 'date' ? ascending : true
+  return query
+    .order('year',  { ascending: dateAscending })
+    .order('month', { ascending: dateAscending })
+    .order('day',   { ascending: dateAscending })
+    .order('id',    { ascending: true }) // stable tiebreaker for identical dates
+}
+
 export async function list(req, res, _user) {
   const parsed = parseListQuery(req.query)
   if (parsed.error) return badRequest(res, parsed.error)
@@ -338,14 +426,7 @@ export async function list(req, res, _user) {
 
   const db = getAdminClient()
   let query = applySharedFilters(db.from('events').select(LIST_COLUMNS, { count: 'exact' }), parsed)
-
-  const ascending = sort === 'date_asc'
-  query = query
-    .order('year',  { ascending })
-    .order('month', { ascending })
-    .order('day',   { ascending })
-    .order('id',    { ascending: true }) // stable tiebreaker for identical dates
-    .range(offset, offset + limit - 1)
+  query = applySort(query, sort).range(offset, offset + limit - 1)
 
   const { data, error, count } = await query
   if (error) return serverError(res, 'events list failed', error)

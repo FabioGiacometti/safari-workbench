@@ -3,7 +3,50 @@ import VenueEditForm from './VenueEditForm.jsx'
 import VenueCreateForm from './VenueCreateForm.jsx'
 import VenueMergeProposeForm from './VenueMergeProposeForm.jsx'
 import { authClient } from './LoginForm.jsx'
-import { buildHash } from './nav-config.js'
+import { buildHash, encodeMultiValue, decodeMultiValue } from './nav-config.js'
+import { ActionsMenu, CriteriaInput, FilterChips, FilterByValueAction, CopyButton, collectionStatus } from './table-shell.jsx'
+
+// search/city are comma-joined multi-value strings on the wire (nav-config.js's
+// VENUE_CATALOG_PARAM_DEFAULTS contract — mirrors EventCatalog.jsx's identical
+// helpers). Decoded to arrays at the point of use.
+function multiValues(raw) {
+  return decodeMultiValue(raw, 20, 100)
+}
+
+function addCriterion(filters, key, value) {
+  const current = multiValues(filters[key])
+  if (current.includes(value)) return filters[key]
+  return encodeMultiValue([...current, value])
+}
+
+function removeCriterion(filters, key, value) {
+  const next = multiValues(filters[key]).filter(v => v !== value)
+  return next.length > 0 ? encodeMultiValue(next) : null
+}
+
+// Venue sort is NOT the 6-key asc/desc grammar Events uses — venues.js's
+// `order` param is a pre-existing fixed 3-value enum ('events'|'name'|
+// 'city'), each with ITS OWN fixed direction (events desc, name asc, city
+// asc — see venues.js's list() .order() calls). Mapping that through
+// SortableHeader's generic "${key}_asc/${key}_desc" contract would invent
+// directions the backend doesn't support, so table headers here use the
+// existing 3-button toggle semantics instead — clicking always re-applies
+// that column's one supported direction, there is no reverse click. This is
+// the "only make a column sortable if the backend can support it cleanly"
+// principle from Loop 1A §4, now applied to Venues.
+// Order here IS the desktop table's header/column order (the <thead> maps
+// this array directly) — it must match VenueTableRow's/VenueCard's <td>
+// order exactly (Venue, Ciudad · Región, Eventos, ...). Previously listed
+// events-first while the row cells were always venue-first, so every
+// header silently sat over the wrong column in every filter/sort state
+// (not state-dependent — the two orderings just never matched). `value` is
+// still the sort key sent to the backend order= param, independent of this
+// display order.
+const VENUE_ORDER_OPTIONS = [
+  { value: 'name',   label: 'Nombre',  column: 'Venue' },
+  { value: 'city',   label: 'Ciudad',  column: 'Ciudad · Región' },
+  { value: 'events', label: 'Eventos', column: 'Eventos' },
+]
 
 async function adminFetch(path, options = {}) {
   const { data: { session } } = await authClient.auth.getSession()
@@ -129,7 +172,7 @@ function Pill({ children, color = 'gray' }) {
 // VenueDetail — panel derecho
 // ---------------------------------------------------------------------------
 
-function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
+function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onNavigateToEvent }) {
   const [venue, setVenue]               = useState(null)
   const [genres, setGenres]             = useState([])
   const [events, setEvents]             = useState([])
@@ -217,8 +260,15 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
 
   const hasDrift = Number(venue.real_event_count) !== Number(venue.stored_event_count)
 
+  // Venue's own media field — a single image_url string (not an array; see
+  // VenueEditForm.jsx's EDITORIAL_FIELDS). No logo/media-array field exists
+  // on the venue model today, confirmed against VenueEditForm's full field
+  // list — so only the one-image case is built (§14 — "if only one image
+  // exists, show one image", no gallery component).
+  const imageUrl = venue.image_url || null
+
   return (
-    <div className="p-5 max-w-2xl text-xs overflow-y-auto h-full">
+    <div className="p-5 text-xs overflow-y-auto h-full">
 
       {/* Partial-load warning — some sub-sections failed to load (non-fatal) */}
       {sectionErrors && Object.keys(sectionErrors).length > 0 && (
@@ -296,6 +346,20 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
         </div>
       </div>
 
+      {/* Primary image (§14) — shown BEFORE edit mode, from the venue's own
+          image_url field, no enrichment call. Constrained width, matching
+          Event detail's identical treatment (§9 shared filter-affordance
+          grammar carries over to consistent media presentation too). */}
+      {imageUrl && (
+        <div className="mb-5">
+          <img src={imageUrl} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
+          <div className="mt-1 flex items-center gap-2">
+            <span className="text-[10px] text-gray-400 truncate max-w-xs">{imageUrl}</span>
+            <CopyButton value={imageUrl} label="Copiar URL de imagen" />
+          </div>
+        </div>
+      )}
+
       {/* Campos del venue */}
       <Section title="Campos del registro">
         <FieldGrid>
@@ -303,6 +367,8 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
           <Field label="display_name"         value={fmt(venue.display_name)} />
           <Field label="city"                 value={fmt(venue.city)} highlight={!venue.city} />
           <Field label="region"               value={fmt(venue.region)} />
+          <Field label="address"              value={fmt(venue.address)} />
+          <Field label="category"             value={fmt(venue.category)} />
           <Field label="fingerprint"          value={fmt(venue.fingerprint)} mono />
           <Field label="lat / lng"            value={venue.lat != null ? `${venue.lat.toFixed(5)}, ${venue.lng.toFixed(5)}` : '—'} mono />
           <Field label="geo_confidence"       value={venue.geo_confidence != null ? `${(venue.geo_confidence * 100).toFixed(1)}%` : '—'} />
@@ -331,6 +397,29 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
             ))}
           </div>
         )}
+        {venue.description && (
+          <div className="mt-3">
+            <span className="text-gray-400 block mb-0.5">description:</span>
+            <p className="text-gray-700">{venue.description}</p>
+          </div>
+        )}
+        {/* social_links (§15) — read-only, URL fields get a copy action;
+            not every internal field is surfaced, only this one operator-
+            useful URL set already present on the venue record. */}
+        {venue.social_links && typeof venue.social_links === 'object' && Object.keys(venue.social_links).length > 0 && (
+          <div className="mt-3">
+            <span className="text-gray-400 block mb-1">social_links:</span>
+            <div className="space-y-1">
+              {Object.entries(venue.social_links).filter(([, url]) => url).map(([platform, url]) => (
+                <div key={platform} className="flex items-center gap-2">
+                  <span className="text-gray-400 w-16 shrink-0">{platform}</span>
+                  <a href={url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-xs">{url}</a>
+                  <CopyButton value={url} />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Section>
 
       {/* Eventos asociados */}
@@ -347,12 +436,20 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
           <p className="text-gray-400">Sin eventos activos.</p>
         ) : (
           <div className="space-y-1">
+            {/* Venue → Event (Loop 2 §A). Event title is the primary
+                navigation affordance — opens the exact Event, not a filtered
+                list. No separate "Abrir" button; the title itself is the
+                interactive target. */}
             {events.map(e => (
-              <div key={e.id} className="flex gap-2 items-baseline py-1 border-b border-gray-100 last:border-0">
+              <button
+                key={e.id}
+                onClick={() => onNavigateToEvent?.(e.id)}
+                className="w-full flex gap-2 items-baseline py-1 border-b border-gray-100 last:border-0 text-left hover:bg-gray-50"
+              >
                 <span className="text-gray-400 w-20 shrink-0 font-mono">{fmtEventDate(e.year, e.month, e.day)}</span>
-                <span className="text-gray-800 flex-1 truncate">{e.title}</span>
+                <span className="text-blue-600 hover:text-blue-800 hover:underline flex-1 truncate">{e.title}</span>
                 <span className="text-gray-400 shrink-0">{e.provider}</span>
-              </div>
+              </button>
             ))}
           </div>
         )}
@@ -651,43 +748,96 @@ function EditPanel({ venueId, onSaved, onCancel }) {
 // VenueRow — fila en la lista
 // ---------------------------------------------------------------------------
 
-function VenueRow({ venue, isSelected, onClick }) {
-  const hasDrift    = Number(venue.real_event_count) !== Number(venue.stored_event_count)
-  const hasAliases  = venue.aliases?.length > 0
-  const isMerged    = !!venue.merged_into
+// ---------------------------------------------------------------------------
+// VenueTableRow / VenueCard — Loop 1A nav-state loop: Event Catalog's
+// data-table pattern applied to Venue Catalog. Desktop table, mobile cards,
+// same columns as evaluated in the audit: Venue / City·Region / Event count
+// / Status / quality indicator / Updated / Actions. No selection checkbox —
+// there is no current bulk operation for venues (unlike Events' hide/unhide),
+// so one was deliberately NOT added just to visually match Events (§C).
+// ---------------------------------------------------------------------------
 
+function QualityBadges({ venue }) {
+  const hasDrift   = Number(venue.real_event_count) !== Number(venue.stored_event_count)
+  const hasAliases = venue.aliases?.length > 0
+  const isMerged   = !!venue.merged_into
+  const noCity     = !venue.city
   return (
-    <button
-      className={[
-        'w-full text-left px-4 py-2.5 border-b border-gray-100 flex items-center gap-3',
-        'hover:bg-gray-50 transition-colors',
-        isSelected ? 'bg-blue-50 border-l-2 border-l-blue-500' : 'border-l-2 border-l-transparent',
-        isMerged ? 'opacity-50' : '',
-      ].join(' ')}
-      onClick={onClick}
+    <div className="flex gap-1 flex-wrap items-center">
+      <StatusBadge mergedInto={venue.merged_into} />
+      {hasDrift && <DriftBadge stored={venue.stored_event_count} real={venue.real_event_count} />}
+      {noCity && !isMerged && <Pill color="orange">sin ciudad</Pill>}
+      {hasAliases && <Pill color="blue">{venue.aliases.length}a</Pill>}
+    </div>
+  )
+}
+
+function VenueTableRow({ venue, onSelect, onFilterByCity }) {
+  const isMerged = !!venue.merged_into
+  return (
+    <tr
+      onClick={() => onSelect(venue.id)}
+      className={`cursor-pointer hover:bg-gray-50 border-b border-gray-100 ${isMerged ? 'opacity-50' : ''}`}
     >
-      {/* Name */}
-      <span className={`flex-1 truncate text-xs ${isMerged ? 'line-through text-gray-400' : 'text-gray-900'}`}>
-        {venue.canonical_name}
-      </span>
+      <td className="px-2 py-2 align-top max-w-xs">
+        <span className={`font-semibold truncate block ${isMerged ? 'line-through text-gray-400' : 'text-gray-900'}`}>
+          {venue.canonical_name}
+        </span>
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-500">
+        {venue.city ? (
+          <span className="inline-flex items-center gap-1">
+            {venue.region ? `${venue.city} · ${venue.region}` : venue.city}
+            <FilterByValueAction label={venue.city} onClick={() => onFilterByCity(venue.city)} />
+          </span>
+        ) : <span className="text-amber-600">Sin ciudad</span>}
+      </td>
+      <td className="px-2 py-2 align-top text-right font-mono whitespace-nowrap">{venue.real_event_count ?? 0}</td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">
+        <QualityBadges venue={venue} />
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-400">{fmtDate(venue.updated_at)}</td>
+      <td className="px-2 py-2 align-top text-right">
+        <ActionsMenu actions={[
+          { label: 'Abrir venue', onClick: () => onSelect(venue.id) },
+          ...(venue.city ? [{ label: `Filtrar por ciudad: ${venue.city}`, onClick: () => onFilterByCity(venue.city) }] : []),
+        ]} />
+      </td>
+    </tr>
+  )
+}
 
-      {/* City */}
-      <span className="text-[10px] text-gray-500 shrink-0 w-24 truncate text-right">
-        {venue.city ?? <em className="text-orange-400 not-italic">sin ciudad</em>}
-      </span>
-
-      {/* Event count */}
-      <span className="text-[10px] text-gray-400 shrink-0 w-10 text-right font-mono">
-        {venue.real_event_count}
-      </span>
-
-      {/* Badges */}
-      <div className="flex gap-1 shrink-0 w-28 justify-end">
-        {hasDrift    && <DriftBadge stored={venue.stored_event_count} real={venue.real_event_count} />}
-        {isMerged    && <Pill color="gray">merged</Pill>}
-        {hasAliases  && <Pill color="blue">{venue.aliases.length}a</Pill>}
+function VenueCard({ venue, onSelect, onFilterByCity }) {
+  const isMerged = !!venue.merged_into
+  // div[role=button] rather than <button>: ActionsMenu below renders its own
+  // <button> — a <button> descendant of a <button> is invalid HTML (browsers
+  // render the inner control unreliably). Same pattern App.jsx's ClusterItem
+  // already established for the identical nested-checkbox problem.
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect(venue.id)}
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(venue.id) }}
+      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className={`font-semibold text-xs leading-snug ${isMerged ? 'line-through text-gray-400' : 'text-gray-900'}`}>
+          {venue.canonical_name}
+        </span>
+        <ActionsMenu actions={[
+          { label: 'Abrir venue', onClick: () => onSelect(venue.id) },
+          ...(venue.city ? [{ label: `Filtrar por ciudad: ${venue.city}`, onClick: () => onFilterByCity(venue.city) }] : []),
+        ]} />
       </div>
-    </button>
+      <div className="text-[11px] text-gray-400 mt-1">
+        {venue.city ? (venue.region ? `${venue.city} · ${venue.region}` : venue.city) : 'Sin ciudad'}
+      </div>
+      <div className="text-[11px] text-gray-500 mt-0.5">
+        {venue.real_event_count ?? 0} eventos · {fmtDate(venue.updated_at)}
+      </div>
+      <div className="mt-1.5"><QualityBadges venue={venue} /></div>
+    </div>
   )
 }
 
@@ -765,112 +915,131 @@ function DuplicateGroups({ groups, counts, loading, error, onProposeMerge, onSel
 // VenueCatalog — componente principal
 // ---------------------------------------------------------------------------
 
-export default function VenueCatalog() {
-  // List state
+// `filters` shape matches nav-config.js's VENUE_CATALOG_PARAM_DEFAULTS:
+//   { search, city, status, noCity, drift, order, venue, page }
+// URL-persisted the same way EventCatalog's filters are (nav-state loop —
+// previously all of this was local-only useState, lost on section switch).
+export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEvent }) {
+  // List state (not URL-persisted — transient fetch results, not filters)
   const [rows, setRows]           = useState([])
   const [total, setTotal]         = useState(0)
   const [loading, setLoading]     = useState(true)
   const [error, setError]         = useState(null)
-  const [offset, setOffset]       = useState(0)
+  const [refreshKey, setRefreshKey] = useState(0)
 
-  // Filters
-  const [search, setSearch]       = useState('')
-  const [city, setCity]           = useState('')
-  const [statusFilter, setStatus] = useState('active')
-  const [noCity, setNoCity]       = useState(false)
-  const [driftOnly, setDriftOnly] = useState(false)
-  const [order, setOrder]         = useState('events')
-
-  // Detail + edit mode
-  const [selectedId, setSelectedId] = useState(null)
+  // UI mode — deliberately NOT URL/session-persisted (nav-state loop §
+  // "state boundaries": modal/mode state, not list state).
   const [editMode, setEditMode]     = useState(false)
   const [createMode, setCreateMode] = useState(false)
   const [saveResult, setSaveResult] = useState(null)
   const [createResult, setCreateResult] = useState(null)
-
-  // Merge-propose mode: { baseVenue, prefillPartner? } | null
   const [mergeProposal, setMergeProposal] = useState(null)
   const [proposeResult, setProposeResult] = useState(null)
-
-  // Duplicates sub-view (item #3): left panel switches to duplicate-groups mode
   const [dupView, setDupView]       = useState(false)
   const [dupGroups, setDupGroups]   = useState([])
   const [dupCounts, setDupCounts]   = useState({})
   const [dupLoading, setDupLoading] = useState(false)
   const [dupError, setDupError]     = useState(null)
 
-  // Debounce search
-  const searchTimer = useRef(null)
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [debouncedCity, setDebouncedCity]     = useState('')
+  const search       = filters.search
+  const city         = filters.city
+  const statusFilter = filters.status
+  const noCity       = filters.noCity
+  const driftOnly    = filters.drift
+  const order        = filters.order
+  const selectedId   = filters.venue
+  const page         = filters.page
+  const offset       = page * PAGE_SIZE
 
-  useEffect(() => {
-    clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => {
-      setDebouncedSearch(search)
-      setDebouncedCity(city)
-      setOffset(0)
-    }, 300)
-  }, [search, city])
+  // Chip criteria model (UX loop 3 §11/§2) — draft text only, no filtering
+  // until Enter commits it as a criterion. Replaces the previous debounced
+  // free-text search/city inputs entirely (both dimensions now support
+  // multiple OR-joined values — see multiValues/addCriterion above).
+  const [searchDraft, setSearchDraft] = useState('')
+  const [cityDraft, setCityDraft]     = useState('')
 
-  const load = useCallback(async () => {
+  function commitSearchTerm(term) {
+    onFiltersChange({ search: addCriterion(filters, 'search', term), page: 0 })
+  }
+
+  function commitCityTerm(term) {
+    onFiltersChange({ city: addCriterion(filters, 'city', term), page: 0 })
+  }
+
+  function removeSearchTerm(value) {
+    onFiltersChange({ search: removeCriterion(filters, 'search', value), page: 0 })
+  }
+
+  function removeCityTerm(value) {
+    onFiltersChange({ city: removeCriterion(filters, 'city', value), page: 0 })
+  }
+
+  // Filter-from-cell (§12) — City is the only cell-level filter action;
+  // Venue name stays navigate-only (§12 explicit: "Do not make Venue name
+  // itself a filter action").
+  function filterByCity(cityValue) {
+    onFiltersChange({ city: addCriterion(filters, 'city', cityValue), page: 0 })
+  }
+
+  // Out-of-order-response guard (mirrors EventCatalog.jsx's identical fix):
+  // the chip model makes rapid successive filter changes (add/remove a
+  // criterion in quick succession) easy to trigger, and without this guard
+  // a slower earlier request could resolve AFTER a faster later one and
+  // silently overwrite its correct, more recent result.
+  const load = useCallback(() => {
+    let cancelled = false
     setLoading(true)
     setError(null)
     const t0 = performance.now()
-    try {
-      const result = await fetchVenues({
-        search: debouncedSearch,
-        city:   debouncedCity,
-        statusFilter,
-        noCity,
-        driftOnly,
-        order,
-        offset,
+    fetchVenues({ search, city, statusFilter, noCity, driftOnly, order, offset })
+      .then(result => {
+        if (cancelled) return
+        setRows(result.rows)
+        setTotal(result.total)
+        if (import.meta.env.DEV) {
+          console.log(`[venue-catalog:load] ${result.rows.length} rows in ${(performance.now() - t0).toFixed(0)}ms`)
+        }
       })
-      setRows(result.rows)
-      setTotal(result.total)
-      if (import.meta.env.DEV) {
-        console.log(`[venue-catalog:load] ${result.rows.length} rows in ${(performance.now() - t0).toFixed(0)}ms`)
-      }
-    } catch (err) {
-      setError(err.message)
-    }
-    setLoading(false)
-  }, [debouncedSearch, debouncedCity, statusFilter, noCity, driftOnly, order, offset])
+      .catch(err => { if (!cancelled) setError(err.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [search, city, statusFilter, noCity, driftOnly, order, offset, refreshKey])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => load(), [load])
 
-  const handleFilterChange = (setter) => (val) => {
-    setter(val)
-    setOffset(0)
+  function refresh() { setRefreshKey(k => k + 1) }
+
+  function updateFilter(patch) {
+    // Any real filter/sort change resets to page 0 — mirrors EventCatalog's
+    // "reset to page 0 whenever a filter that changes the result set
+    // changes" rule (nav-state loop §I — never leave a remembered page
+    // pointing past the end of a freshly-filtered result set).
+    onFiltersChange({ ...patch, page: 0 })
   }
 
   function handleSelectVenue(id) {
-    setSelectedId(id)
+    onFiltersChange({ venue: id })
     setEditMode(false)
     setCreateMode(false)
     setSaveResult(null)
     setCreateResult(null)
   }
 
+  function backToList() {
+    onFiltersChange({ venue: null })
+  }
+
   function handleSaved(result) {
     setSaveResult(result)
     setEditMode(false)
-    // The PATCH response carries the fresh venue; remount the detail panel so it
-    // re-fetches authoritative state (incl. sub-sections), then refresh the list
-    // to reflect canonical_name/city changes.
-    const id = selectedId
-    setSelectedId(null)
-    setTimeout(() => setSelectedId(id), 50)
-    load()
+    refresh()
   }
 
   function handleCreated(result) {
     setCreateResult(result)
     setCreateMode(false)
-    setSelectedId(result.venue_id)
-    setOffset(0)
-    load()
+    onFiltersChange({ venue: result.venue_id, page: 0 })
+    refresh()
   }
 
   const loadDuplicates = useCallback(async () => {
@@ -909,227 +1078,40 @@ export default function VenueCatalog() {
   }
 
   const totalPages  = Math.ceil(total / PAGE_SIZE)
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1
+  const hasNextPage = (page + 1) * PAGE_SIZE < total
 
-  return (
-    <div className="h-full flex overflow-hidden">
-
-      {/* LEFT: list */}
-      <div className="w-[420px] flex flex-col border-r border-gray-200 overflow-hidden flex-shrink-0 bg-white">
-
-        {/* Header + filters */}
-        <div className="px-3 py-2 border-b border-gray-200 flex-shrink-0 space-y-2">
-          {/* New venue */}
-          <button
-            onClick={() => { setCreateMode(true); setEditMode(false); setCreateResult(null); setSaveResult(null) }}
-            className="w-full text-[11px] px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 font-semibold"
-          >
-            + Nuevo venue
-          </button>
-
-          {/* Search */}
-          <input
-            type="text"
-            placeholder="Buscar venue…"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="w-full text-xs border border-gray-300 rounded px-2 py-1.5 focus:outline-none focus:border-blue-400"
-          />
-
-          {/* City + quick Córdoba */}
-          <div className="flex gap-1">
-            <input
-              type="text"
-              placeholder="Filtrar ciudad…"
-              value={city}
-              onChange={e => handleFilterChange(setCity)(e.target.value)}
-              className="flex-1 text-xs border border-gray-300 rounded px-2 py-1.5 focus:outline-none focus:border-blue-400"
-            />
-            <button
-              onClick={() => { handleFilterChange(setCity)('Córdoba') }}
-              className={[
-                'text-[10px] px-2 py-1.5 rounded border shrink-0',
-                city.toLowerCase() === 'córdoba' || city.toLowerCase() === 'cordoba'
-                  ? 'bg-gray-900 text-white border-gray-900'
-                  : 'border-gray-300 text-gray-600 hover:border-gray-400',
-              ].join(' ')}
-            >
-              Córdoba
-            </button>
-            {city && (
-              <button
-                onClick={() => handleFilterChange(setCity)('')}
-                className="text-[10px] px-2 py-1.5 rounded border border-gray-200 text-gray-400 hover:border-gray-400"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-
-          {/* Toggles row */}
-          <div className="flex gap-1 flex-wrap">
-            {/* Status */}
-            {['active', 'merged', 'all'].map(s => (
-              <button
-                key={s}
-                onClick={() => handleFilterChange(setStatus)(s)}
-                className={[
-                  'text-[10px] px-2 py-0.5 rounded border',
-                  statusFilter === s
-                    ? 'bg-gray-900 text-white border-gray-900'
-                    : 'border-gray-300 text-gray-500 hover:border-gray-400',
-                ].join(' ')}
-              >
-                {s}
-              </button>
-            ))}
-
-            <div className="h-3 w-px bg-gray-200 self-center mx-0.5" />
-
-            <button
-              onClick={() => { setNoCity(v => !v); setOffset(0) }}
-              className={[
-                'text-[10px] px-2 py-0.5 rounded border',
-                noCity
-                  ? 'bg-orange-500 text-white border-orange-500'
-                  : 'border-gray-300 text-gray-500 hover:border-gray-400',
-              ].join(' ')}
-            >
-              sin ciudad
-            </button>
-
-            <button
-              onClick={() => { setDriftOnly(v => !v); setOffset(0) }}
-              className={[
-                'text-[10px] px-2 py-0.5 rounded border',
-                driftOnly
-                  ? 'bg-orange-500 text-white border-orange-500'
-                  : 'border-gray-300 text-gray-500 hover:border-gray-400',
-              ].join(' ')}
-            >
-              drift
-            </button>
-
-            <div className="h-3 w-px bg-gray-200 self-center mx-0.5" />
-
-            <button
-              onClick={() => dupView ? setDupView(false) : enterDupView()}
-              className={[
-                'text-[10px] px-2 py-0.5 rounded border',
-                dupView
-                  ? 'bg-purple-600 text-white border-purple-600'
-                  : 'border-purple-300 text-purple-600 hover:border-purple-400',
-              ].join(' ')}
-            >
-              Duplicados
-            </button>
-          </div>
-
-          {/* Sort */}
-          <div className="flex gap-1 items-center flex-wrap">
-            <span className="text-[10px] text-gray-400">Orden:</span>
-            {[['events', 'eventos ↓'], ['name', 'nombre A-Z'], ['city', 'ciudad']].map(([val, label]) => (
-              <button
-                key={val}
-                onClick={() => { setOrder(val); setOffset(0) }}
-                className={[
-                  'text-[10px] px-2 py-0.5 rounded border',
-                  order === val
-                    ? 'bg-gray-700 text-white border-gray-700'
-                    : 'border-gray-300 text-gray-500 hover:border-gray-400',
-                ].join(' ')}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Stats */}
-        <div className="px-3 py-1.5 bg-gray-50 border-b border-gray-200 flex items-center gap-3 flex-shrink-0">
-          <span className="text-[10px] text-gray-500">{total} venues</span>
-          {driftOnly && <span className="text-[10px] text-orange-600">filtrado por drift</span>}
-          <span className="ml-auto text-[10px] text-gray-400">
-            p.{currentPage}/{totalPages || 1}
-            {totalPages > 1 && (
-              <>
-                <button
-                  onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  disabled={offset === 0}
-                  className="ml-2 px-1.5 py-0.5 border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-100"
-                >←</button>
-                <button
-                  onClick={() => setOffset(offset + PAGE_SIZE)}
-                  disabled={offset + PAGE_SIZE >= total}
-                  className="ml-1 px-1.5 py-0.5 border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-100"
-                >→</button>
-              </>
-            )}
-          </span>
-        </div>
-
-        {/* Column headers */}
-        <div className="px-4 py-1 border-b border-gray-200 flex gap-3 text-[10px] text-gray-400 flex-shrink-0">
-          <span className="flex-1">venue</span>
-          <span className="w-24 text-right">ciudad</span>
-          <span className="w-10 text-right">evts</span>
-          <span className="w-28 text-right">badges</span>
-        </div>
-
-        {/* List (or duplicates sub-view) */}
-        <div className="flex-1 overflow-y-auto">
-          {dupView ? (
-            <DuplicateGroups
-              groups={dupGroups}
-              counts={dupCounts}
-              loading={dupLoading}
-              error={dupError}
-              onReload={loadDuplicates}
-              onSelectVenue={(id) => handleSelectVenue(id)}
-              onProposeMerge={handleProposeMerge}
-            />
-          ) : (
-            <>
-              {loading && (
-                <div className="px-4 py-6 text-xs text-gray-400 text-center">Cargando…</div>
-              )}
-              {!loading && error && (
-                <div className="px-4 py-6 text-xs text-red-600 text-center">Error: {error}</div>
-              )}
-              {!loading && !error && rows.length === 0 && (
-                <div className="px-4 py-6 text-xs text-gray-400 text-center">Sin resultados.</div>
-              )}
-              {!loading && !error && rows.map(v => (
-                <VenueRow
-                  key={v.id}
-                  venue={v}
-                  isSelected={selectedId === v.id}
-                  onClick={() => handleSelectVenue(v.id)}
-                />
-              ))}
-            </>
-          )}
-        </div>
+  // Full-page takeover for create/edit/merge-propose/detail — matches
+  // EventCatalog's drill-down pattern (selecting a row replaces the whole
+  // view; a back button returns to the table).
+  if (mergeProposal) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <VenueMergeProposeForm
+          apiFetch={adminFetchThrow}
+          baseVenue={mergeProposal.baseVenue}
+          prefillPartner={mergeProposal.prefillPartner}
+          onProposed={handleProposed}
+          onCancel={() => setMergeProposal(null)}
+        />
       </div>
+    )
+  }
 
-      {/* RIGHT: detail, edit form, create form, or merge-propose form */}
-      <div className="flex-1 overflow-hidden bg-gray-50 flex flex-col">
-        {mergeProposal ? (
-          <div className="flex-1 overflow-y-auto">
-            <VenueMergeProposeForm
-              apiFetch={adminFetchThrow}
-              baseVenue={mergeProposal.baseVenue}
-              prefillPartner={mergeProposal.prefillPartner}
-              onProposed={handleProposed}
-              onCancel={() => setMergeProposal(null)}
-            />
-          </div>
-        ) : createMode ? (
-          <VenueCreateForm
-            onCreated={handleCreated}
-            onCancel={() => setCreateMode(false)}
-          />
-        ) : editMode && selectedId ? (
+  if (createMode) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="px-4 pt-4">
+          <button onClick={() => setCreateMode(false)} className="text-blue-500 hover:text-blue-700 text-[11px]">← Volver al catálogo</button>
+        </div>
+        <VenueCreateForm onCreated={handleCreated} onCancel={() => setCreateMode(false)} />
+      </div>
+    )
+  }
+
+  if (selectedId) {
+    return (
+      <div className="h-full overflow-y-auto bg-gray-50">
+        {editMode ? (
           <EditPanel
             venueId={selectedId}
             onSaved={handleSaved}
@@ -1137,33 +1119,215 @@ export default function VenueCatalog() {
           />
         ) : (
           <>
-            {createResult && (
-              <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
-                ✓ Venue creado — {createResult.venue?.canonical_name}
-              </div>
-            )}
-            {saveResult && (
-              <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
-                ✓ Guardado — {saveResult.changes} campo(s) modificado(s)
-              </div>
-            )}
-            {proposeResult && (
-              <div className="px-4 py-2 bg-green-50 border-b border-green-200 text-[10px] text-green-700 flex-shrink-0">
-                ✓ Merge propuesto — pendiente en la pestaña Venue Candidates
-              </div>
-            )}
-            <div className="flex-1 overflow-y-auto">
-              <VenueDetail
-                venueId={selectedId}
-                onNavigateTo={(id) => handleSelectVenue(id)}
-                onEditRequest={() => { setSaveResult(null); setEditMode(true) }}
-                onProposeMerge={(venue) => handleProposeMerge(venue)}
-              />
+            <div className="px-4 pt-4 flex items-center gap-3 flex-wrap">
+              <button onClick={backToList} className="text-blue-500 hover:text-blue-700 text-[11px]">← Volver al catálogo</button>
+              {saveResult && (
+                <span className="text-[10px] text-green-700 bg-green-50 border border-green-200 rounded px-2 py-0.5">
+                  ✓ Guardado — {saveResult.changes} campo(s) modificado(s)
+                </span>
+              )}
+              {proposeResult && (
+                <span className="text-[10px] text-green-700 bg-green-50 border border-green-200 rounded px-2 py-0.5">
+                  ✓ Merge propuesto — pendiente en la pestaña Venue Candidates
+                </span>
+              )}
             </div>
+            <VenueDetail
+              venueId={selectedId}
+              onNavigateTo={(id) => handleSelectVenue(id)}
+              onEditRequest={() => { setSaveResult(null); setEditMode(true) }}
+              onProposeMerge={(venue) => handleProposeMerge(venue)}
+              onNavigateToEvent={onNavigateToEvent}
+            />
           </>
         )}
       </div>
+    )
+  }
 
+  return (
+    <div className="h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 flex-shrink-0">
+        <span className="text-xs font-semibold text-gray-900">
+          Catálogo de venues {total != null && <span className="text-gray-400 font-normal">({total})</span>}
+        </span>
+        <button onClick={() => setCreateMode(true)}
+          className="px-3 py-1 bg-blue-600 text-white rounded text-xs hover:bg-blue-700">
+          + Nuevo venue
+        </button>
+      </div>
+
+      {/* Filters toolbar */}
+      <div className="border-b border-gray-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2 flex-shrink-0">
+        <CriteriaInput
+          value={searchDraft}
+          onChange={setSearchDraft}
+          onCommit={commitSearchTerm}
+          placeholder="Buscar venue… (Enter)"
+          className="w-48"
+          testId="venue-search-input"
+        />
+        <CriteriaInput
+          value={cityDraft}
+          onChange={setCityDraft}
+          onCommit={commitCityTerm}
+          placeholder="Filtrar ciudad… (Enter)"
+          className="w-40"
+        />
+        <button
+          onClick={() => multiValues(city).some(c => c.toLowerCase() === 'córdoba') ? removeCityTerm('Córdoba') : filterByCity('Córdoba')}
+          className={[
+            'text-[10px] px-2 py-1.5 rounded border shrink-0',
+            multiValues(city).some(c => c.toLowerCase() === 'córdoba' || c.toLowerCase() === 'cordoba')
+              ? 'bg-gray-900 text-white border-gray-900'
+              : 'border-gray-300 text-gray-600 hover:border-gray-400',
+          ].join(' ')}
+        >
+          Córdoba
+        </button>
+
+        <div className="h-4 w-px bg-gray-200 mx-1" />
+
+        {['active', 'merged', 'all'].map(s => (
+          <button
+            key={s}
+            onClick={() => updateFilter({ status: s })}
+            className={[
+              'text-[10px] px-2 py-1 rounded border',
+              statusFilter === s ? 'bg-gray-900 text-white border-gray-900' : 'border-gray-300 text-gray-500 hover:border-gray-400',
+            ].join(' ')}
+          >
+            {s}
+          </button>
+        ))}
+
+        <button
+          onClick={() => updateFilter({ noCity: !noCity })}
+          className={[
+            'text-[10px] px-2 py-1 rounded border',
+            noCity ? 'bg-orange-500 text-white border-orange-500' : 'border-gray-300 text-gray-500 hover:border-gray-400',
+          ].join(' ')}
+        >
+          sin ciudad
+        </button>
+
+        <button
+          onClick={() => updateFilter({ drift: !driftOnly })}
+          className={[
+            'text-[10px] px-2 py-1 rounded border',
+            driftOnly ? 'bg-orange-500 text-white border-orange-500' : 'border-gray-300 text-gray-500 hover:border-gray-400',
+          ].join(' ')}
+        >
+          drift
+        </button>
+
+        <div className="h-4 w-px bg-gray-200 mx-1" />
+
+        <button
+          onClick={() => dupView ? setDupView(false) : enterDupView()}
+          className={[
+            'text-[10px] px-2 py-1 rounded border',
+            dupView ? 'bg-purple-600 text-white border-purple-600' : 'border-purple-300 text-purple-600 hover:border-purple-400',
+          ].join(' ')}
+        >
+          Duplicados
+        </button>
+      </div>
+
+      {/* Active filter chips (§11) — search/city are the only multi-value
+          dimensions here (status/noCity/drift are single toggle buttons
+          above, not chip-represented — consistent with how Events keeps
+          origin/visibility/temporal as single toggles, not chips, since
+          they're already single-valued exclusive choices). */}
+      {(multiValues(search).length > 0 || multiValues(city).length > 0) && (
+        <div className="px-4 py-1.5 bg-blue-50/50 border-b border-blue-100 flex flex-wrap items-center gap-2 flex-shrink-0">
+          <FilterChips
+            dimensionLabel="Nombre"
+            values={multiValues(search).map(v => ({ value: v, label: `"${v}"` }))}
+            onRemove={removeSearchTerm}
+          />
+          <FilterChips
+            dimensionLabel="Ciudad"
+            values={multiValues(city).map(v => ({ value: v }))}
+            onRemove={removeCityTerm}
+          />
+          <button
+            onClick={() => onFiltersChange({ search: null, city: null, page: 0 })}
+            className="ml-auto text-[10px] text-blue-400 hover:text-blue-700 underline"
+          >
+            Limpiar filtros
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto">
+        {dupView ? (
+          <DuplicateGroups
+            groups={dupGroups}
+            counts={dupCounts}
+            loading={dupLoading}
+            error={dupError}
+            onReload={loadDuplicates}
+            onSelectVenue={(id) => handleSelectVenue(id)}
+            onProposeMerge={handleProposeMerge}
+          />
+        ) : (
+          collectionStatus({ loading, error, isEmpty: rows.length === 0 }) ?? (
+            <>
+              <table className="hidden md:table w-full text-xs border-collapse">
+                <thead className="sticky top-0 bg-white border-b border-gray-200 z-[1]">
+                  <tr>
+                    {VENUE_ORDER_OPTIONS.map(opt => (
+                      <th
+                        key={opt.value}
+                        onClick={() => updateFilter({ order: opt.value })}
+                        className={`px-2 py-2 font-semibold text-gray-500 cursor-pointer select-none hover:text-gray-700 whitespace-nowrap ${
+                          // Eventos is a right-aligned numeric column (see
+                          // VenueTableRow's matching <td> — text-right
+                          // font-mono) — the header must match that
+                          // alignment (UX loop 3 §10) or the count values
+                          // visually drift from their column.
+                          opt.value === 'events' ? 'text-right' : 'text-left'
+                        }`}
+                        title={`Ordenar por ${opt.label}`}
+                      >
+                        {opt.column} <span className="text-gray-300">{order === opt.value ? '●' : '○'}</span>
+                      </th>
+                    ))}
+                    <th className="px-2 py-2 text-left font-semibold text-gray-500">Estado / calidad</th>
+                    <th className="px-2 py-2 text-left font-semibold text-gray-500">Actualizado</th>
+                    <th className="px-2 py-2 text-right font-semibold text-gray-500">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(v => <VenueTableRow key={v.id} venue={v} onSelect={handleSelectVenue} onFilterByCity={filterByCity} />)}
+                </tbody>
+              </table>
+              <div className="md:hidden">
+                {rows.map(v => <VenueCard key={v.id} venue={v} onSelect={handleSelectVenue} onFilterByCity={filterByCity} />)}
+              </div>
+            </>
+          )
+        )}
+      </div>
+
+      {!dupView && !loading && !error && rows.length > 0 && (
+        <div className="flex items-center justify-between px-4 py-2 border-t border-gray-200 text-[11px] text-gray-500 flex-shrink-0">
+          <span>Página {page + 1}{totalPages ? ` de ${totalPages}` : ''} · {total} venues{driftOnly && ' · filtrado por drift'}</span>
+          <div className="flex gap-2">
+            <button
+              onClick={() => onFiltersChange({ page: Math.max(0, page - 1) })}
+              disabled={page === 0}
+              className="px-2 py-1 border border-gray-300 rounded hover:border-gray-400 disabled:opacity-40"
+            >← Anterior</button>
+            <button
+              onClick={() => onFiltersChange({ page: page + 1 })}
+              disabled={!hasNextPage}
+              className="px-2 py-1 border border-gray-300 rounded hover:border-gray-400 disabled:opacity-40"
+            >Siguiente →</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

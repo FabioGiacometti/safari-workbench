@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { adminFetch, VenuePicker, statusBadge, EventDetail, CreateForm } from './EventCreateForm.jsx'
+import { SortableHeader, RowSelectionCheckbox, ActionsMenu, CriteriaInput, FilterChips, FilterByValueAction, CopyButton } from './table-shell.jsx'
+import { encodeMultiValue, decodeMultiValue } from './nav-config.js'
 
 // ---------------------------------------------------------------------------
 // EventCatalog — Loop 2: Unified Event Catalog (read-only for provider
@@ -41,10 +43,27 @@ const TEMPORAL_OPTIONS = [
   { value: 'all',      label: 'Todas las fechas' },
 ]
 
-const SORT_OPTIONS = [
-  { value: 'date_asc',  label: 'Fecha ↑' },
-  { value: 'date_desc', label: 'Fecha ↓' },
+// Sortable table columns — key matches the sort-key prefix the backend
+// understands (events.js's VALID_SORT: `${key}_asc` / `${key}_desc`).
+// Column/key pairs the backend does NOT support (venue navigation, provider
+// workspace, etc.) are simply not listed here — §4's "only make a column
+// sortable if the backend can support it cleanly".
+const SORTABLE_COLUMNS = [
+  { key: 'date',     label: 'Fecha' },
+  { key: 'venue',    label: 'Venue' },
+  { key: 'city',     label: 'Ubicación' },
+  { key: 'provider', label: 'Proveedor' },
+  { key: 'price',    label: 'Precio' },
+  { key: 'status',   label: 'Estado' },
 ]
+
+// Toolbar sort <select> — the only sort affordance on mobile, where there
+// are no clickable column headers. Derived from SORTABLE_COLUMNS so the two
+// never drift out of sync.
+const SORT_OPTIONS = SORTABLE_COLUMNS.flatMap(col => [
+  { value: `${col.key}_asc`,  label: `${col.label} ↑` },
+  { value: `${col.key}_desc`, label: `${col.label} ↓` },
+])
 
 // Status options are NOT discovered dynamically the way providers are — the
 // full editorial-status vocabulary is small, fixed, and already known (it's
@@ -83,7 +102,9 @@ const PROVIDER_LABELS = {
   ticketmaster: 'Ticketmaster',
 }
 
-function providerLabel(p) {
+// Exported: ProviderDetail.jsx (Loop 2 — Event → Provider destination) is a
+// second real consumer of the same provider-key → display-label mapping.
+export function providerLabel(p) {
   return PROVIDER_LABELS[p] ?? p
 }
 
@@ -112,6 +133,19 @@ function fmtDate(y, m, d) {
   return `${y}-${String(m ?? '').padStart(2, '0')}-${String(d ?? '').padStart(2, '0')}`
 }
 
+// Existing price fields only (§13/§3 — "use existing data", "do not create
+// pricing normalization"). No currency conversion, no inference when both
+// are null.
+function fmtPrice(e) {
+  const { price_min: min, price_max: max, currency } = e
+  if (min == null && max == null) return '—'
+  if (min === 0 && (max == null || max === 0)) return 'Gratis'
+  const cur = currency ? `${currency} ` : '$'
+  const fmt = (n) => `${cur}${Number(n).toLocaleString('es-AR')}`
+  if (min != null && max != null && min !== max) return `${fmt(min)}–${fmt(max)}`
+  return fmt(min ?? max)
+}
+
 // Deterministic, from-current-fields-only data quality warnings. No
 // speculative scoring — a plain list of concrete gaps.
 function dataQualityWarnings(e) {
@@ -126,38 +160,56 @@ function dataQualityWarnings(e) {
 }
 
 // ─── Filter toolbar ─────────────────────────────────────────────────────────
+//
+// search/provider/status are comma-joined multi-value strings on the wire
+// (nav-config.js's EVENT_CATALOG_PARAM_DEFAULTS contract — see its own
+// comment on encodeMultiValue/decodeMultiValue). Decoded to arrays here at
+// the point of use; addCriterion/removeCriterion keep the wire format
+// itself as the single source of truth (no separate array state to drift
+// out of sync with the URL).
+
+function multiValues(raw) {
+  return decodeMultiValue(raw, 20, 100)
+}
+
+function addCriterion(filters, key, value) {
+  const current = multiValues(filters[key])
+  if (current.includes(value)) return filters[key] // no duplicate criteria
+  return encodeMultiValue([...current, value])
+}
+
+function removeCriterion(filters, key, value) {
+  const next = multiValues(filters[key]).filter(v => v !== value)
+  return next.length > 0 ? encodeMultiValue(next) : null
+}
 
 function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoading, venueLabel, onClearVenue }) {
-  const [searchDraft, setSearchDraft] = useState(filters.search)
-  const debounceRef = useRef(null)
+  const [searchDraft, setSearchDraft] = useState('')
 
-  useEffect(() => { setSearchDraft(filters.search) }, [filters.search])
+  const providerValues = multiValues(filters.provider)
+  const statusValues   = multiValues(filters.status)
 
-  function commitSearch(value) {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => onChange({ search: value }), 300)
-  }
-
-  // The currently-selected provider/status must always remain a valid
-  // <option>, even if the facets endpoint hasn't returned it yet (e.g. right
-  // after a URL-restored deep link, before the facets fetch resolves) or if
-  // its count has since dropped to zero under the current scope — otherwise
-  // the <select> would silently reset to a different option.
-  const providerOptions = filters.provider && !providerFacets.some(f => f.value === filters.provider)
-    ? [{ value: filters.provider, count: null }, ...providerFacets]
-    : providerFacets
-  const statusOptions = filters.status && !statusFacets.some(f => f.value === filters.status)
-    ? [{ value: filters.status, count: null }, ...statusFacets]
-    : statusFacets
+  // The currently-selected provider/status values must always remain valid
+  // <option>s, even if the facets endpoint hasn't returned them yet (e.g.
+  // right after a URL-restored deep link, before the facets fetch resolves)
+  // or their count has since dropped to zero under the current scope —
+  // otherwise the "+ agregar…" list would silently omit an active value.
+  const providerOptions = providerValues.every(v => providerFacets.some(f => f.value === v))
+    ? providerFacets
+    : [...providerValues.filter(v => !providerFacets.some(f => f.value === v)).map(v => ({ value: v, count: null })), ...providerFacets]
+  const statusOptions = statusValues.every(v => statusFacets.some(f => f.value === v))
+    ? statusFacets
+    : [...statusValues.filter(v => !statusFacets.some(f => f.value === v)).map(v => ({ value: v, count: null })), ...statusFacets]
 
   return (
     <div className="border-b border-gray-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2 flex-shrink-0">
-      <input
-        type="text"
+      <CriteriaInput
         value={searchDraft}
-        onChange={e => { setSearchDraft(e.target.value); commitSearch(e.target.value) }}
-        placeholder="Buscar por título…"
-        className="text-xs border border-gray-300 rounded px-2 py-1.5 w-48 focus:outline-none focus:border-blue-400"
+        onChange={setSearchDraft}
+        onCommit={term => onChange({ search: addCriterion(filters, 'search', term) })}
+        placeholder="Buscar por título… (Enter)"
+        className="w-48"
+        testId="event-search-input"
       />
 
       <select
@@ -176,14 +228,16 @@ function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoadin
       </select>
 
       <select
-        value={filters.origin === 'manual' ? '' : (filters.provider ?? '')}
-        onChange={e => onChange({ provider: e.target.value || null })}
+        value=""
+        onChange={e => { if (e.target.value) onChange({ provider: addCriterion(filters, 'provider', e.target.value) }) }}
         disabled={filters.origin === 'manual'}
         className="text-xs border border-gray-300 rounded px-2 py-1.5 disabled:opacity-40 disabled:bg-gray-50"
-        title="Proveedor específico — lista completa desde el backend, no solo lo cargado en pantalla"
+        title={providerValues.length > 0 ? 'Agregar otro proveedor (OR)' : 'Proveedor específico — lista completa desde el backend, no solo lo cargado en pantalla'}
       >
-        <option value="">{facetsLoading ? 'Cargando proveedores…' : 'Todos los proveedores'}</option>
-        {providerOptions.filter(f => f.value !== 'manual').map(f => (
+        <option value="">
+          {facetsLoading ? 'Cargando proveedores…' : providerValues.length > 0 ? '+ agregar proveedor…' : 'Todos los proveedores'}
+        </option>
+        {providerOptions.filter(f => f.value !== 'manual' && !providerValues.includes(f.value)).map(f => (
           <option key={f.value} value={f.value}>
             {providerLabel(f.value)}{f.count != null ? ` (${f.count})` : ''}
           </option>
@@ -191,13 +245,15 @@ function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoadin
       </select>
 
       <select
-        value={filters.status ?? ''}
-        onChange={e => onChange({ status: e.target.value || null })}
+        value=""
+        onChange={e => { if (e.target.value) onChange({ status: addCriterion(filters, 'status', e.target.value) }) }}
         className="text-xs border border-gray-300 rounded px-2 py-1.5"
-        title="Estado editorial"
+        title={statusValues.length > 0 ? 'Agregar otro estado (OR)' : 'Estado editorial'}
       >
-        <option value="">{facetsLoading ? 'Cargando estados…' : 'Todos los estados'}</option>
-        {statusOptions.map(f => (
+        <option value="">
+          {facetsLoading ? 'Cargando estados…' : statusValues.length > 0 ? '+ agregar estado…' : 'Todos los estados'}
+        </option>
+        {statusOptions.filter(f => !statusValues.includes(f.value)).map(f => (
           <option key={f.value} value={f.value}>
             {statusLabel(f.value)}{f.count != null ? ` (${f.count})` : ''}
           </option>
@@ -255,81 +311,319 @@ function Toolbar({ filters, onChange, providerFacets, statusFacets, facetsLoadin
   )
 }
 
-// ─── Active filter chips (visibility requirement) ──────────────────────────
+// ─── Active filter chips ────────────────────────────────────────────────────
+//
+// Removable-chip model (UX loop 3 §2/§4): each active criterion is its own
+// pill with its own ×. Values sharing a dimension (search terms, provider,
+// status) render OR-joined via FilterChips; every other dimension (origin/
+// visibility/temporal/date range/venue) is single-valued and keeps a single
+// removable chip.
 
-function ActiveFilterChips({ filters, venueLabel }) {
-  const chips = []
-  if (filters.search)   chips.push(`título: "${filters.search}"`)
-  if (filters.origin !== 'all') chips.push(`origen: ${ORIGIN_OPTIONS.find(o => o.value === filters.origin)?.label}`)
-  if (filters.provider) chips.push(`proveedor: ${providerLabel(filters.provider)}`)
-  if (filters.status)   chips.push(`estado: ${statusLabel(filters.status)}`)
-  if (filters.visibility && filters.visibility !== 'all') {
-    chips.push(`visibilidad: ${VISIBILITY_OPTIONS.find(o => o.value === filters.visibility)?.label}`)
+function ActiveFilterChips({ filters, onChange, venueLabel, onClearVenue }) {
+  const searchTerms    = multiValues(filters.search)
+  const providerValues = multiValues(filters.provider)
+  const statusValues   = multiValues(filters.status)
+
+  const hasAny = searchTerms.length > 0 || providerValues.length > 0 || statusValues.length > 0 ||
+    filters.origin !== 'all' || (filters.visibility && filters.visibility !== 'all') ||
+    filters.temporal !== 'upcoming' || filters.date_from || filters.date_to || venueLabel
+
+  if (!hasAny) return null
+
+  // Clear all active criteria (§4). Sort is deliberately preserved — none of
+  // the per-field clear buttons/chip ×'s touch sort either, and pagination
+  // reset already happens upstream (updateFilters' caller resets page on any
+  // filter change).
+  function clearAll() {
+    onChange({
+      search: null, provider: null, status: null,
+      origin: 'all', visibility: 'all', temporal: 'upcoming',
+      date_from: '', date_to: '', venue: null,
+    })
   }
-  if (filters.temporal !== 'upcoming') chips.push(TEMPORAL_OPTIONS.find(o => o.value === filters.temporal)?.label)
-  if (filters.date_from) chips.push(`desde ${filters.date_from}`)
-  if (filters.date_to)   chips.push(`hasta ${filters.date_to}`)
-  if (venueLabel) chips.push(`venue: ${venueLabel}`)
-
-  if (chips.length === 0) return null
 
   return (
-    <div className="px-4 py-1.5 bg-blue-50/50 border-b border-blue-100 text-[10px] text-blue-600 flex flex-wrap gap-1.5">
-      {chips.map((c, i) => (
-        <span key={i} className="bg-white px-1.5 py-0.5 rounded border border-blue-100">{c}</span>
-      ))}
+    <div className="px-4 py-1.5 bg-blue-50/50 border-b border-blue-100 flex flex-wrap items-center gap-2">
+      <FilterChips
+        dimensionLabel="Título"
+        values={searchTerms.map(v => ({ value: v, label: `"${v}"` }))}
+        onRemove={v => onChange({ search: removeCriterion(filters, 'search', v) })}
+      />
+      <FilterChips
+        dimensionLabel="Proveedor"
+        values={providerValues.map(v => ({ value: v, label: providerLabel(v) }))}
+        onRemove={v => onChange({ provider: removeCriterion(filters, 'provider', v) })}
+      />
+      <FilterChips
+        dimensionLabel="Estado"
+        values={statusValues.map(v => ({ value: v, label: statusLabel(v) }))}
+        onRemove={v => onChange({ status: removeCriterion(filters, 'status', v) })}
+      />
+      {filters.origin !== 'all' && (
+        <FilterChips
+          dimensionLabel="Origen"
+          values={[{ value: filters.origin, label: ORIGIN_OPTIONS.find(o => o.value === filters.origin)?.label }]}
+          onRemove={() => onChange({ origin: 'all' })}
+        />
+      )}
+      {filters.visibility && filters.visibility !== 'all' && (
+        <FilterChips
+          dimensionLabel="Visibilidad"
+          values={[{ value: filters.visibility, label: VISIBILITY_OPTIONS.find(o => o.value === filters.visibility)?.label }]}
+          onRemove={() => onChange({ visibility: 'all' })}
+        />
+      )}
+      {filters.temporal !== 'upcoming' && (
+        <FilterChips
+          dimensionLabel="Fecha"
+          values={[{ value: filters.temporal, label: TEMPORAL_OPTIONS.find(o => o.value === filters.temporal)?.label }]}
+          onRemove={() => onChange({ temporal: 'upcoming' })}
+        />
+      )}
+      {filters.date_from && (
+        <FilterChips dimensionLabel="Desde" values={[{ value: filters.date_from }]} onRemove={() => onChange({ date_from: '' })} />
+      )}
+      {filters.date_to && (
+        <FilterChips dimensionLabel="Hasta" values={[{ value: filters.date_to }]} onRemove={() => onChange({ date_to: '' })} />
+      )}
+      {venueLabel && (
+        <FilterChips dimensionLabel="Venue" values={[{ value: 'venue', label: venueLabel }]} onRemove={onClearVenue} />
+      )}
+      <button onClick={clearAll} className="ml-auto text-[10px] text-blue-400 hover:text-blue-700 underline">
+        Limpiar filtros
+      </button>
     </div>
   )
 }
 
-// ─── Event list row ─────────────────────────────────────────────────────────
+// ─── Small reusable primitives (Loop 1A §11 — deliberately tiny) ───────────
+//
+// SortableHeader/RowSelectionCheckbox/ActionsMenu now live in table-shell.jsx
+// (extracted in the nav-state loop once VenueCatalog.jsx needed the exact
+// same behavior — a real second consumer, not built ahead of need). Only the
+// event-specific action LIST stays here.
 
-function EventRow({ event, onSelect, selected }) {
+// EventActionsMenu — adapts the shared ActionsMenu to Events' Open/Ocultar/
+// Volver-a-mostrar action set. On mobile (§20 — filter icons too dense as
+// per-field affordances there), also carries the filter-by-value actions
+// that the desktop table exposes as individual 🔍 icons per cell.
+function EventActionsMenu({ event, onOpen, onHide, onUnhide, busy, onNavigateToVenue, onFilterByValue }) {
+  const actions = [
+    { label: 'Abrir evento', onClick: () => onOpen(event.id) },
+    ...(event.venue_id ? [
+      { label: 'Ver venue', onClick: () => onNavigateToVenue(event.venue_id) },
+      { label: `Filtrar por venue: ${event.venue_name}`, onClick: () => onFilterByValue({ venue: event.venue_id }) },
+    ] : []),
+    ...(event.city ? [{ label: `Filtrar por ciudad: ${event.city}`, onClick: () => onFilterByValue({ city: event.city }) }] : []),
+    ...(!isManualEvent(event) ? [{ label: `Filtrar por proveedor: ${providerLabel(event.provider)}`, onClick: () => onFilterByValue({ provider: event.provider }) }] : []),
+    ...(event.year ? [{ label: `Filtrar por fecha: ${fmtDate(event.year, event.month, event.day)}`, onClick: () => onFilterByValue({ date_from: fmtDate(event.year, event.month, event.day), date_to: fmtDate(event.year, event.month, event.day) }) }] : []),
+    event.hidden_at
+      ? { label: 'Volver a mostrar', onClick: () => onUnhide(event.id) }
+      : { label: 'Ocultar', onClick: () => onHide(event.id) },
+  ]
+  return <ActionsMenu actions={actions} busy={busy} />
+}
+
+// BulkActionBar — appears only when selection is non-empty (§7).
+function BulkActionBar({ count, onHideSelected, onUnhideSelected, onClear, busy }) {
+  return (
+    <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 flex items-center gap-3 text-xs flex-shrink-0">
+      <span className="text-blue-700 font-medium">{count} seleccionado{count === 1 ? '' : 's'}</span>
+      <button
+        onClick={onHideSelected}
+        disabled={busy}
+        className="px-2.5 py-1 border border-blue-300 bg-white rounded hover:border-blue-400 disabled:opacity-40"
+      >
+        Ocultar seleccionados
+      </button>
+      <button
+        onClick={onUnhideSelected}
+        disabled={busy}
+        className="px-2.5 py-1 border border-blue-300 bg-white rounded hover:border-blue-400 disabled:opacity-40"
+      >
+        Volver a mostrar seleccionados
+      </button>
+      <button onClick={onClear} disabled={busy} className="text-blue-400 hover:text-blue-600 ml-auto disabled:opacity-40">
+        Cancelar selección
+      </button>
+      {busy && <span className="text-blue-400">Procesando…</span>}
+    </div>
+  )
+}
+
+function EventBadges({ event }) {
   const manual = isManualEvent(event)
+  return (
+    <div className="flex items-center gap-1 flex-wrap">
+      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${manual ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'}`}>
+        {manual ? 'Manual' : providerLabel(event.provider)}
+      </span>
+      {/* Status badge only for manual events, which have a real editorial
+          status. Provider events never show a status badge here — their
+          status column is always null, and labeling that as "draft" (or any
+          editorial state) would misrepresent an event the pipeline fully
+          owns as if it were in an editorial workflow it never entered. */}
+      {manual && (
+        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusBadge(event.status)}`}>
+          {event.status ?? 'draft'}
+        </span>
+      )}
+      {event.hidden_at && (
+        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-200 text-gray-600">Oculto</span>
+      )}
+    </div>
+  )
+}
+
+// ─── Desktop table row ───────────────────────────────────────────────────────
+//
+// Row click → Event detail (default, unchanged). Venue name is independently
+// clickable → Venue detail, stopping row-click propagation (§1/§17) — a
+// separate small 🔍 next to it adds a Venue filter criterion instead (§6),
+// since "navigate to Venue" and "filter Events by this Venue" are two
+// distinct actions that must not share one ambiguous click target. Date/
+// Location/Provider get their own 🔍 filter-from-value action; Provider
+// stays display-only for entity NAVIGATION per the loop 3 spec (only a
+// filter action, no Event→Provider link in the table — that already exists
+// in the detail panel from Loop 2).
+
+function EventTableRow({ event, onSelect, selected, isChecked, onToggleCheck, onHide, onUnhide, busyId, onNavigateToVenue, onFilterByValue }) {
   const warnings = dataQualityWarnings(event)
-  const hasImage = event.media && Array.isArray(event.media) && event.media.length > 0
+  const busy = busyId === event.id
 
   return (
-    <button
+    <tr
       onClick={() => onSelect(event.id)}
-      className={`w-full text-left px-4 py-2.5 hover:bg-gray-50 text-xs border-b border-gray-100 ${selected ? 'bg-blue-50' : ''}`}
+      className={`cursor-pointer hover:bg-gray-50 border-b border-gray-100 ${selected ? 'bg-blue-50' : ''}`}
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${manual ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'}`}>
-          {manual ? 'Manual' : providerLabel(event.provider)}
+      <td className="px-2 py-2 align-top">
+        <RowSelectionCheckbox checked={isChecked} onChange={() => onToggleCheck(event.id)} label={`Seleccionar ${event.title}`} />
+      </td>
+      <td className="px-2 py-2 align-top max-w-xs">
+        <div className="font-semibold text-gray-900 truncate">{event.title}</div>
+        {warnings.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {warnings.map((w, i) => (
+              <span key={i} className="text-[9px] px-1 py-0.5 bg-amber-50 text-amber-600 rounded border border-amber-100">{w}</span>
+            ))}
+          </div>
+        )}
+      </td>
+      <td className="px-2 py-2 align-top font-mono whitespace-nowrap">
+        <span className="inline-flex items-center gap-1">
+          {fmtDate(event.year, event.month, event.day)}{event.start_time ? ` ${event.start_time.slice(0, 5)}` : ''}
+          {event.year && (
+            <FilterByValueAction
+              label={fmtDate(event.year, event.month, event.day)}
+              onClick={() => onFilterByValue({ date_from: fmtDate(event.year, event.month, event.day), date_to: fmtDate(event.year, event.month, event.day) })}
+            />
+          )}
         </span>
-        {/* Status badge only for manual events, which have a real editorial
-            status. Provider events never show a status badge here — their
-            status column is always null, and labeling that as "draft" (or
-            any editorial state) would misrepresent an event the pipeline
-            fully owns as if it were in an editorial workflow it never
-            entered. */}
-        {manual && (
-          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusBadge(event.status)}`}>
-            {event.status ?? 'draft'}
+      </td>
+      <td className="px-2 py-2 align-top truncate max-w-[10rem]">
+        {event.venue_id ? (
+          <span className="inline-flex items-center gap-1 max-w-full">
+            <button
+              onClick={e => { e.stopPropagation(); onNavigateToVenue(event.venue_id) }}
+              className="text-blue-600 hover:text-blue-800 hover:underline truncate"
+              title={`Ver venue: ${event.venue_name}`}
+            >
+              {event.venue_name}
+            </button>
+            <FilterByValueAction label={`venue ${event.venue_name}`} onClick={() => onFilterByValue({ venue: event.venue_id })} />
           </span>
-        )}
-        {event.hidden_at && (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-200 text-gray-600">Oculto</span>
-        )}
-        <span className="font-semibold text-gray-900 truncate flex-1">{event.title}</span>
-      </div>
-      <div className="text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
-        <span className="font-mono">{fmtDate(event.year, event.month, event.day)}</span>
-        {event.venue_name && <span>· {event.venue_name}</span>}
-        {event.city && <span className="text-gray-300">({event.city})</span>}
-        {event.ticket_url && <span title="Tiene link de tickets">🎟</span>}
-        {hasImage && <span title="Tiene imagen">🖼</span>}
-        {event.source_url && <span title="Tiene URL de origen">🔗</span>}
-      </div>
-      {warnings.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1">
-          {warnings.map((w, i) => (
-            <span key={i} className="text-[9px] px-1 py-0.5 bg-amber-50 text-amber-600 rounded border border-amber-100">{w}</span>
-          ))}
-        </div>
+        ) : (event.venue_name ?? '—')}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap text-gray-500">
+        {event.city ? (
+          <span className="inline-flex items-center gap-1">
+            {event.region ? `${event.city} · ${event.region}` : event.city}
+            <FilterByValueAction label={event.city} onClick={() => onFilterByValue({ city: event.city })} />
+          </span>
+        ) : <span className="text-amber-600">Sin ciudad</span>}
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">
+        <span className="inline-flex items-center gap-1">
+          {isManualEvent(event) ? 'Manual' : providerLabel(event.provider)}
+          {!isManualEvent(event) && (
+            <FilterByValueAction label={providerLabel(event.provider)} onClick={() => onFilterByValue({ provider: event.provider })} />
+          )}
+        </span>
+      </td>
+      <td className="px-2 py-2 align-top whitespace-nowrap font-mono">{fmtPrice(event)}</td>
+      <td className="px-2 py-2 align-top whitespace-nowrap">
+        <EventBadges event={event} />
+      </td>
+      <td className="px-2 py-2 align-top text-right">
+        <EventActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy}
+          onNavigateToVenue={onNavigateToVenue} onFilterByValue={onFilterByValue} />
+      </td>
+    </tr>
+  )
+}
+
+// ─── Mobile card ─────────────────────────────────────────────────────────────
+//
+// §9: same fields as the table, restructured for a dense card instead of a
+// horizontally-scrolling row. Thumbnail only from `media` already present in
+// the list payload (no per-card Event-detail fetch) — lazy-loaded, fixed
+// dimensions. §20: per-cell filter icons are too dense for a card — they
+// live inside EventActionsMenu here instead (see its own comment). Venue
+// name IS independently clickable on mobile (§1 — "Venue can open Venue
+// where layout permits" — a card has room for it, unlike a cramped table
+// cell's icon budget).
+
+function EventCard({ event, onSelect, onHide, onUnhide, busyId, onNavigateToVenue, onFilterByValue }) {
+  const busy = busyId === event.id
+  const thumbUrl = Array.isArray(event.media) && event.media[0]?.url ? event.media[0].url : null
+
+  // div[role=button] rather than <button>: EventActionsMenu below renders
+  // its own <button> — a <button> descendant of a <button> is invalid HTML.
+  // Same pattern App.jsx's ClusterItem already established.
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect(event.id)}
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(event.id) }}
+      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 flex gap-3 cursor-pointer"
+    >
+      {thumbUrl && (
+        <img
+          src={thumbUrl}
+          alt=""
+          loading="lazy"
+          width={56}
+          height={56}
+          className="w-14 h-14 rounded object-cover flex-shrink-0 bg-gray-100"
+        />
       )}
-    </button>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-2">
+          <span className="font-semibold text-gray-900 text-xs leading-snug">{event.title}</span>
+          <EventActionsMenu event={event} onOpen={onSelect} onHide={onHide} onUnhide={onUnhide} busy={busy}
+            onNavigateToVenue={onNavigateToVenue} onFilterByValue={onFilterByValue} />
+        </div>
+        <div className="text-[11px] text-gray-500 mt-1 font-mono">
+          {fmtDate(event.year, event.month, event.day)}{event.start_time ? ` ${event.start_time.slice(0, 5)}` : ''}
+        </div>
+        <div className="text-[11px] text-gray-400 truncate">
+          {event.venue_id ? (
+            <button
+              onClick={e => { e.stopPropagation(); onNavigateToVenue(event.venue_id) }}
+              className="text-blue-600 hover:text-blue-800 hover:underline"
+            >
+              {event.venue_name}
+            </button>
+          ) : (event.venue_name ?? '—')}
+          {event.city ? ` · ${event.city}` : ''}
+        </div>
+        <div className="text-[11px] text-gray-500 mt-0.5">
+          {isManualEvent(event) ? 'Manual' : providerLabel(event.provider)} · <span className="font-mono">{fmtPrice(event)}</span>
+        </div>
+        <div className="mt-1.5"><EventBadges event={event} /></div>
+      </div>
+    </div>
   )
 }
 
@@ -342,13 +636,19 @@ function extractionMetaSummary(meta) {
   return { extractor_version, extracted_at, confidence, low_confidence_fields }
 }
 
-function ProviderEventDetail({ event, onBack, onRefresh }) {
+function ProviderEventDetail({ event, onBack, onRefresh, onNavigateToVenue, onNavigateToProvider, onFilterByValue }) {
   const [showRaw, setShowRaw] = useState(false)
   const [current, setCurrent] = useState(event)
   const [busy, setBusy]       = useState(false)
   const [msg, setMsg]         = useState(null)
   const dateStr = fmtDate(current.year, current.month, current.day)
   const metaSummary = extractionMetaSummary(current.extraction_meta)
+  // media is an array of { url, ... } (same shape EventCard's thumbnail
+  // already reads) — the first entry is the primary image. image_url is
+  // NOT a field on `events` (confirmed against LIST_COLUMNS/the events
+  // table — only `media`); Venues use image_url instead (a different
+  // table, see VenueDetail's own imageUrl below).
+  const imageUrl = Array.isArray(current.media) && current.media[0]?.url ? current.media[0].url : null
 
   // Visibility (hide/unhide) is the ONE mutation allowed on a provider-owned
   // event — everything else in this component stays read-only, per Loop 1's
@@ -377,9 +677,17 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
       <button onClick={onBack} className="text-blue-500 hover:text-blue-700 mb-3 text-[11px]">← Volver</button>
 
       <div className="flex items-center gap-2 mb-3 flex-wrap">
-        <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-sky-100 text-sky-700">
+        {/* Event → Provider (Loop 2 §C). Provider identity is stable/
+            normalized (verified live — 7 distinct lowercase values, no case
+            aliases), so the raw key is used directly as the navigation
+            target, no separate provider registry. */}
+        <button
+          onClick={() => onNavigateToProvider?.(current.provider)}
+          className="px-2 py-0.5 rounded font-semibold text-[10px] bg-sky-100 text-sky-700 hover:bg-sky-200"
+          title={`Ver proveedor: ${providerLabel(current.provider)}`}
+        >
           {providerLabel(current.provider)}
-        </span>
+        </button>
         {current.hidden_at && (
           <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-gray-200 text-gray-600">Oculto</span>
         )}
@@ -391,6 +699,19 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
       </div>
 
       {msg && <p className="mb-3 text-[11px] text-blue-700 bg-blue-50 px-2 py-1 rounded">{msg}</p>}
+
+      {/* Primary image (§7) — from `media` already present on the fetched
+          event, no separate enrichment call. Constrained width, not a
+          full-screen hero, to preserve Workbench's operational density. */}
+      {imageUrl && (
+        <div className="mb-4">
+          <img src={imageUrl} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
+          <div className="mt-1 flex items-center gap-2">
+            <span className="text-[10px] text-gray-400 truncate max-w-xs">{imageUrl}</span>
+            <CopyButton value={imageUrl} label="Copiar URL de imagen" />
+          </div>
+        </div>
+      )}
 
       <div className="mb-4">
         {current.hidden_at ? (
@@ -408,10 +729,38 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
 
       <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
         <span><strong>ID:</strong> <span className="font-mono">{current.id}</span></span>
-        <span><strong>Proveedor:</strong> {providerLabel(current.provider)}</span>
-        <span><strong>Venue:</strong> {current.venue_name ?? '—'}</span>
-        <span><strong>Fecha:</strong> {dateStr}{current.start_time ? ` ${current.start_time}` : ''}</span>
-        <span><strong>Ciudad:</strong> {current.city ?? '—'}</span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Proveedor:</strong>{' '}
+          <button onClick={() => onNavigateToProvider?.(current.provider)} className="text-blue-600 hover:text-blue-800 hover:underline">
+            {providerLabel(current.provider)}
+          </button>
+          <FilterByValueAction label={providerLabel(current.provider)} onClick={() => onFilterByValue?.({ provider: current.provider })} />
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Venue:</strong>{' '}
+          {/* Event → Venue (Loop 2 §B) stays the name click; a separate 🔍
+              adds "filter Events by this Venue" (§8) — two distinct actions,
+              never merged into one ambiguous target. Missing/unresolvable
+              venue_id preserves plain text instead of a fake destination. */}
+          {current.venue_id ? (
+            <>
+              <button onClick={() => onNavigateToVenue?.(current.venue_id)} className="text-blue-600 hover:text-blue-800 hover:underline">
+                {current.venue_name ?? current.venue_id}
+              </button>
+              <FilterByValueAction label={`venue ${current.venue_name ?? current.venue_id}`} onClick={() => onFilterByValue?.({ venue: current.venue_id })} />
+            </>
+          ) : (current.venue_name ?? '—')}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Fecha:</strong> {dateStr}{current.start_time ? ` ${current.start_time}` : ''}
+          {current.year && (
+            <FilterByValueAction label={dateStr} onClick={() => onFilterByValue?.({ date_from: dateStr, date_to: dateStr })} />
+          )}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <strong>Ciudad:</strong> {current.city ?? '—'}
+          {current.city && <FilterByValueAction label={current.city} onClick={() => onFilterByValue?.({ city: current.city })} />}
+        </span>
         <span><strong>Coords:</strong> {current.effective_lat?.toFixed?.(4) ?? current.lat?.toFixed?.(4) ?? '—'}, {current.effective_lng?.toFixed?.(4) ?? current.lng?.toFixed?.(4) ?? '—'}</span>
         {current.artist_name && <span><strong>Artista:</strong> {current.artist_name}</span>}
         {current.category && <span><strong>Categoría:</strong> {current.category}</span>}
@@ -426,20 +775,34 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2 mb-4">
-        {current.ticket_url && (
-          <a href={current.ticket_url} target="_blank" rel="noreferrer"
-             className="px-2.5 py-1 border border-gray-300 rounded text-[11px] hover:border-gray-400">
-            Ver tickets ↗
-          </a>
-        )}
-        {current.source_url && (
-          <a href={current.source_url} target="_blank" rel="noreferrer"
-             className="px-2.5 py-1 border border-gray-300 rounded text-[11px] hover:border-gray-400">
-            URL de origen ↗
-          </a>
-        )}
-      </div>
+      {/* Ticket/source URLs (§7) — kept as two SEPARATE, semantically
+          distinct sections: ticket_url is the provider's sale/ticket page,
+          source_url is the raw extraction source. Neither is a "public
+          CheSafari Event URL" — no such stable contract exists in this
+          codebase (confirmed: no slug field, no public-site route builder
+          anywhere in safari-workbench), so none is fabricated here. */}
+      {current.ticket_url && (
+        <div className="mb-3">
+          <p className="text-[10px] font-semibold text-gray-400 uppercase mb-1">URL de tickets</p>
+          <div className="flex items-center gap-2">
+            <a href={current.ticket_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-sm">
+              {current.ticket_url}
+            </a>
+            <CopyButton value={current.ticket_url} />
+          </div>
+        </div>
+      )}
+      {current.source_url && (
+        <div className="mb-3">
+          <p className="text-[10px] font-semibold text-gray-400 uppercase mb-1">URL de origen (extracción)</p>
+          <div className="flex items-center gap-2">
+            <a href={current.source_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-sm">
+              {current.source_url}
+            </a>
+            <CopyButton value={current.source_url} />
+          </div>
+        </div>
+      )}
 
       {metaSummary && (
         <div className="mb-4">
@@ -473,7 +836,7 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
 
 // ─── Detail panel dispatcher ────────────────────────────────────────────────
 
-function DetailPanel({ eventId, onBack, onRefresh }) {
+function DetailPanel({ eventId, onBack, onRefresh, onNavigateToVenue, onNavigateToProvider, onFilterByValue }) {
   const [event, setEvent]     = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState(null)
@@ -507,9 +870,9 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
   if (!event) return null
 
   if (isManualEvent(event)) {
-    return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} />
+    return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} onNavigateToVenue={onNavigateToVenue} onFilterByValue={onFilterByValue} />
   }
-  return <ProviderEventDetail event={event} onBack={onBack} onRefresh={onRefresh} />
+  return <ProviderEventDetail event={event} onBack={onBack} onRefresh={onRefresh} onNavigateToVenue={onNavigateToVenue} onNavigateToProvider={onNavigateToProvider} onFilterByValue={onFilterByValue} />
 }
 
 // ─── Root: EventCatalog ──────────────────────────────────────────────────────
@@ -526,7 +889,7 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
 // would otherwise re-run the ~7-probe provider skip-scan on every click).
 const FACET_SCOPE_KEYS = ['origin', 'venue', 'search', 'temporal', 'date_from', 'date_to']
 
-export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
+export default function EventCatalog({ filters, onFiltersChange, venueLabel, onNavigateToVenue, onNavigateToProvider }) {
   const [page, setPage]         = useState(0)
   const [events, setEvents]     = useState([])
   const [total, setTotal]       = useState(null)
@@ -537,6 +900,10 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   const [facetsLoading, setFacetsLoading]   = useState(true)
   const [creating, setCreating] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [rowBusyId, setRowBusyId] = useState(null)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkError, setBulkError] = useState(null)
 
   const selectedId = filters.event
   const provider   = filters.provider ?? null
@@ -547,7 +914,22 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   // Reset to page 0 whenever a filter that changes the result set changes.
   useEffect(() => { setPage(0) }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, visibility, sort])
 
+  // Selection is page-scoped only (§7 — no cross-page selection) — clear it
+  // whenever the loaded page changes, so a stale selection from a previous
+  // page/filter/refresh can never be silently acted on again.
+  useEffect(() => { setSelectedIds(new Set()) }, [events])
+
+  // Out-of-order-response guard (same pattern as DetailPanel's own fetch
+  // below): rapid successive filter changes — e.g. removing a chip
+  // immediately after adding another, or a fast deep-link navigation, both
+  // now easy to trigger via the chip model — can fire a second request
+  // before the first resolves. Without this guard, whichever response
+  // happens to arrive LAST wins regardless of which filter it was actually
+  // for, so a stale response can transiently overwrite the correct, more
+  // recent result. `cancelled` is set on cleanup (a new `load` identity, or
+  // unmount) so a resolving-late fetch is discarded rather than applied.
   const load = useCallback(() => {
+    let cancelled = false
     setLoading(true); setError(null)
     const params = new URLSearchParams()
     if (filters.origin && filters.origin !== 'all') params.set('origin', filters.origin)
@@ -571,15 +953,17 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
 
     adminFetch(`/events?${params.toString()}`)
       .then(r => {
+        if (cancelled) return
         if (!r.ok) { setError(r.error ?? 'events_list_failed'); return }
         setEvents(r.events ?? [])
         setTotal(r.total ?? null)
       })
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false))
+      .catch(err => { if (!cancelled) setError(err.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [filters.origin, filters.search, filters.venue, filters.temporal, filters.date_from, filters.date_to, provider, status, visibility, sort, page, refreshKey])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => load(), [load])
 
   // Facets: fetched from the dedicated backend endpoint (complete, exact —
   // never derived from loaded rows), and only re-fetched when the
@@ -614,6 +998,18 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
     onFiltersChange(patch)
   }
 
+  // Filter-from-value (§6/§8): adds ONE criterion from a displayed value,
+  // never navigates, never clears unrelated filters. venue/city/date_from+
+  // date_to REPLACE (single-value dimensions in this contract); provider
+  // OR-adds via the same addCriterion multi-value merge the toolbar's "+
+  // agregar…" selects use, so clicking a provider 🔍 twice for two different
+  // providers builds an OR set exactly like the dropdown would.
+  function filterByValue(patch) {
+    const next = { ...patch }
+    if ('provider' in patch) next.provider = addCriterion(filters, 'provider', patch.provider)
+    updateFilters(next)
+  }
+
   function selectEvent(id) {
     onFiltersChange({ event: id })
   }
@@ -625,6 +1021,65 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   function refresh() {
     setRefreshKey(k => k + 1)
   }
+
+  // ─── Row-level hide/unhide (§6) ────────────────────────────────────────
+  // Reuses the same POST /:id/hide|unhide endpoints Loop 1 already exposed
+  // for the detail panel — moved into the row-actions menu, no new route.
+  async function hideOne(id) {
+    setRowBusyId(id)
+    const r = await adminFetch(`/${id}/hide`, { method: 'POST' })
+    setRowBusyId(null)
+    if (r.ok) refresh()
+  }
+
+  async function unhideOne(id) {
+    setRowBusyId(id)
+    const r = await adminFetch(`/${id}/unhide`, { method: 'POST' })
+    setRowBusyId(null)
+    if (r.ok) refresh()
+  }
+
+  // ─── Bulk hide/unhide (§7/§8) ───────────────────────────────────────────
+  // Reuses the individual per-event endpoints rather than adding a bulk
+  // backend route — the selection is bounded to a single loaded page
+  // (PAGE_SIZE = 25 max), so 25 sequential requests is not a meaningful UX
+  // or correctness problem. Sequential (not concurrent) so a clear count of
+  // failures can be collected without racing writes to the same table.
+  // Refreshes the list exactly once, after all requests settle.
+  async function bulkAction(action) {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    setBulkBusy(true); setBulkError(null)
+    const failures = []
+    for (const id of ids) {
+      const r = await adminFetch(`/${id}/${action}`, { method: 'POST' })
+      if (!r.ok) failures.push(id)
+    }
+    setBulkBusy(false)
+    setSelectedIds(new Set())
+    if (failures.length > 0) {
+      setBulkError(`${failures.length} de ${ids.length} eventos no se pudieron ${action === 'hide' ? 'ocultar' : 'volver a mostrar'}.`)
+    }
+    refresh()
+  }
+
+  function toggleCheck(id) {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+
+  function toggleSelectAllOnPage() {
+    setSelectedIds(prev => {
+      const allSelected = events.length > 0 && events.every(e => prev.has(e.id))
+      return allSelected ? new Set() : new Set(events.map(e => e.id))
+    })
+  }
+
+  const allOnPageSelected = events.length > 0 && events.every(e => selectedIds.has(e.id))
+  const someOnPageSelected = events.some(e => selectedIds.has(e.id))
 
   const totalPages = total != null ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : null
   const hasNextPage = total != null ? (page + 1) * PAGE_SIZE < total : events.length === PAGE_SIZE
@@ -643,7 +1098,14 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   if (selectedId) {
     return (
       <div className="h-full overflow-y-auto">
-        <DetailPanel eventId={selectedId} onBack={backToList} onRefresh={refresh} />
+        <DetailPanel
+          eventId={selectedId}
+          onBack={backToList}
+          onRefresh={refresh}
+          onNavigateToVenue={onNavigateToVenue}
+          onNavigateToProvider={onNavigateToProvider}
+          onFilterByValue={patch => { backToList(); filterByValue(patch) }}
+        />
       </div>
     )
   }
@@ -669,7 +1131,25 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
         venueLabel={venueLabel}
         onClearVenue={() => updateFilters({ venue: null })}
       />
-      <ActiveFilterChips filters={{ ...filters, provider, status, visibility }} venueLabel={venueLabel} />
+      <ActiveFilterChips
+        filters={{ ...filters, provider, status, visibility }}
+        onChange={patch => updateFilters(patch)}
+        venueLabel={venueLabel}
+        onClearVenue={() => updateFilters({ venue: null })}
+      />
+
+      {selectedIds.size > 0 && (
+        <BulkActionBar
+          count={selectedIds.size}
+          busy={bulkBusy}
+          onHideSelected={() => bulkAction('hide')}
+          onUnhideSelected={() => bulkAction('unhide')}
+          onClear={() => setSelectedIds(new Set())}
+        />
+      )}
+      {bulkError && (
+        <p className="px-4 py-1.5 bg-red-50 border-b border-red-100 text-[11px] text-red-600 flex-shrink-0">{bulkError}</p>
+      )}
 
       <div className="flex-1 overflow-y-auto">
         {loading && <p className="text-xs text-gray-400 p-4">Cargando eventos…</p>}
@@ -684,10 +1164,13 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
           <p className="text-xs text-gray-400 p-4">
             {(() => {
               const activeFilters = []
-              if (provider) activeFilters.push(`proveedor "${providerLabel(provider)}"`)
-              if (status)   activeFilters.push(`estado "${statusLabel(status)}"`)
+              const providerValues = multiValues(provider)
+              const statusValues   = multiValues(status)
+              const searchTerms    = multiValues(filters.search)
+              if (providerValues.length > 0) activeFilters.push(`proveedor "${providerValues.map(providerLabel).join(' o ')}"`)
+              if (statusValues.length > 0)   activeFilters.push(`estado "${statusValues.map(statusLabel).join(' o ')}"`)
               if (visibility !== 'all') activeFilters.push(`visibilidad "${VISIBILITY_OPTIONS.find(o => o.value === visibility)?.label}"`)
-              if (filters.search) activeFilters.push(`título "${filters.search}"`)
+              if (searchTerms.length > 0) activeFilters.push(`título "${searchTerms.join('" y "')}"`)
               if (filters.venue)  activeFilters.push('el venue seleccionado')
               if (filters.date_from || filters.date_to) activeFilters.push('el rango de fechas')
               if (filters.origin !== 'all' && activeFilters.length === 0) {
@@ -700,11 +1183,62 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
           </p>
         )}
         {!loading && !error && events.length > 0 && (
-          <div>
-            {events.map(e => (
-              <EventRow key={e.id} event={e} onSelect={selectEvent} selected={e.id === selectedId} />
-            ))}
-          </div>
+          <>
+            {/* Desktop: dense data table. Hidden below md; §9 requires cards,
+                not a horizontally-scrolling table, on mobile. */}
+            <table className="hidden md:table w-full text-xs border-collapse">
+              <thead className="sticky top-0 bg-white border-b border-gray-200 z-[1]">
+                <tr>
+                  <th className="px-2 py-2 text-left">
+                    <RowSelectionCheckbox
+                      checked={allOnPageSelected}
+                      indeterminate={someOnPageSelected && !allOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      label="Seleccionar todos en esta página"
+                    />
+                  </th>
+                  <th className="px-2 py-2 text-left font-semibold text-gray-500">Evento</th>
+                  {SORTABLE_COLUMNS.map(col => (
+                    <SortableHeader key={col.key} label={col.label} sortKey={col.key} currentSort={sort} onSort={s => updateFilters({ sort: s })} />
+                  ))}
+                  <th className="px-2 py-2 text-right font-semibold text-gray-500">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map(e => (
+                  <EventTableRow
+                    key={e.id}
+                    event={e}
+                    onSelect={selectEvent}
+                    selected={e.id === selectedId}
+                    isChecked={selectedIds.has(e.id)}
+                    onToggleCheck={toggleCheck}
+                    onHide={hideOne}
+                    onUnhide={unhideOne}
+                    busyId={rowBusyId}
+                    onNavigateToVenue={onNavigateToVenue}
+                    onFilterByValue={filterByValue}
+                  />
+                ))}
+              </tbody>
+            </table>
+
+            {/* Mobile: compact cards, same data/query/mutation source. */}
+            <div className="md:hidden">
+              {events.map(e => (
+                <EventCard
+                  key={e.id}
+                  event={e}
+                  onSelect={selectEvent}
+                  onHide={hideOne}
+                  onUnhide={unhideOne}
+                  busyId={rowBusyId}
+                  onNavigateToVenue={onNavigateToVenue}
+                  onFilterByValue={filterByValue}
+                />
+              ))}
+            </div>
+          </>
         )}
       </div>
 
