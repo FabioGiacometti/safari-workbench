@@ -3,9 +3,23 @@ import assert from 'node:assert/strict'
 import {
   DEFAULT_SECTION, SECTIONS, GROUPS,
   isValidSection, resolveSection, sectionMeta, groupMeta,
-  parseHash, buildHash,
+  parseHash, buildHash, buildEntityHash,
   rememberSectionQuery, recallSectionQuery, resolveHashForSection,
 } from '../src/nav-config.js'
+
+// Minimal in-memory sessionStorage stand-in — this test file runs under
+// plain `node --test`, no jsdom/browser globals available. Module-scoped
+// (not nested in one describe block) since multiple describe blocks need it.
+function installFakeSessionStorage() {
+  const store = new Map()
+  globalThis.window = globalThis.window ?? {}
+  globalThis.window.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)) },
+    removeItem: (k) => { store.delete(k) },
+  }
+  return () => { delete globalThis.window.sessionStorage }
+}
 
 describe('nav-config: static structure', () => {
   test('DEFAULT_SECTION is dashboard', () => {
@@ -21,21 +35,40 @@ describe('nav-config: static structure', () => {
     }
   })
 
-  test('every non-top-level section belongs to a real group', () => {
+  // Loop 2 (entity navigation) introduced one deliberate exception: 'provider'
+  // is a destination, not a browsable collection — topLevel:false AND
+  // group:null, on purpose, so Sidebar.jsx's `topLevelSections.filter` /
+  // `GROUPS.items` iteration never renders it (see Sidebar.jsx and
+  // nav-config.js's own comment on the SECTIONS entry). Every OTHER
+  // non-top-level section must still belong to a real group.
+  const HIDDEN_SECTIONS = new Set(['provider'])
+
+  test('every non-top-level, non-hidden section belongs to a real group', () => {
     const groupIds = new Set(GROUPS.map(g => g.id))
     for (const s of SECTIONS) {
-      if (s.topLevel) continue
+      if (s.topLevel || HIDDEN_SECTIONS.has(s.id)) continue
       assert.ok(groupIds.has(s.group), `section ${s.id} has unknown group ${s.group}`)
+    }
+  })
+
+  test('hidden sections are deliberately absent from every group AND every topLevel list', () => {
+    const groupItemIds = new Set(GROUPS.flatMap(g => g.items))
+    for (const id of HIDDEN_SECTIONS) {
+      const s = sectionMeta(id)
+      assert.ok(s, `hidden section ${id} must still exist in SECTIONS`)
+      assert.equal(s.topLevel, false, `hidden section ${id} must not be topLevel (would render in Sidebar)`)
+      assert.equal(groupItemIds.has(id), false, `hidden section ${id} must not appear in any group's items (would render in Sidebar)`)
     }
   })
 
   test('all existing section identifiers preserved (no renames)', () => {
     // Task requirement: don't rename internal identifiers merely for
-    // aesthetic consistency — this pins the exact ids that existed pre-refactor.
+    // aesthetic consistency — this pins the exact ids that existed pre-refactor,
+    // plus 'provider' added in Loop 2 (entity navigation).
     const ids = SECTIONS.map(s => s.id).sort()
     assert.deepEqual(ids, [
       'conflicts', 'crear-evento', 'dashboard', 'discrepancies',
-      'reglas', 'venues', 'venues-catalog',
+      'reglas', 'venues', 'venues-catalog', 'provider',
     ].sort())
   })
 })
@@ -107,10 +140,20 @@ const DEFAULT_RULES_SCREEN = {
   q: '', provider: '', scope: '', status: 'active', page: 0, rule: null,
 }
 
-// Every parseHash() result now carries eventCatalog/venueCatalog/rulesScreen
-// together, always fully populated regardless of which section is active.
+// Loop 2 (entity navigation) — the minimal Provider destination's whole state.
+const DEFAULT_PROVIDER_ROUTE = { key: null }
+
+// Every parseHash() result now carries eventCatalog/venueCatalog/rulesScreen/
+// providerRoute together, always fully populated regardless of which section
+// is active.
 function withDefaults(section, ruleId) {
-  return { section, ruleId, eventCatalog: DEFAULT_EVENT_CATALOG, venueCatalog: DEFAULT_VENUE_CATALOG, rulesScreen: { ...DEFAULT_RULES_SCREEN, rule: ruleId } }
+  return {
+    section, ruleId,
+    eventCatalog: DEFAULT_EVENT_CATALOG,
+    venueCatalog: DEFAULT_VENUE_CATALOG,
+    rulesScreen: { ...DEFAULT_RULES_SCREEN, rule: ruleId },
+    providerRoute: DEFAULT_PROVIDER_ROUTE,
+  }
 }
 
 describe('nav-config: parseHash', () => {
@@ -580,19 +623,6 @@ describe('nav-config: buildHash — Rules screen state (reglas)', () => {
 // resolveHashForSection restoration decision (URL-explicit always wins).
 // ---------------------------------------------------------------------------
 describe('nav-config: rememberSectionQuery / recallSectionQuery / resolveHashForSection', () => {
-  // Minimal in-memory sessionStorage stand-in — this test file runs under
-  // plain `node --test`, no jsdom/browser globals available.
-  function installFakeSessionStorage() {
-    const store = new Map()
-    globalThis.window = globalThis.window ?? {}
-    globalThis.window.sessionStorage = {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => { store.set(k, String(v)) },
-      removeItem: (k) => { store.delete(k) },
-    }
-    return () => { delete globalThis.window.sessionStorage }
-  }
-
   test('recallSectionQuery returns null when nothing was ever remembered', () => {
     const cleanup = installFakeSessionStorage()
     try {
@@ -649,10 +679,203 @@ describe('nav-config: rememberSectionQuery / recallSectionQuery / resolveHashFor
     } finally { cleanup() }
   })
 
+  // Loop 2 regression (found live via Playwright): opening Venue A directly
+  // (?venue=<id>), then clicking the sidebar's "Catálogo" link, silently
+  // reopened Venue A's detail instead of showing the list — because the
+  // remembered query string for venues-catalog is written on EVERY hash
+  // change now (including opening one specific entity directly, not just
+  // in-app filter edits — see App.jsx's hashchange listener), and that
+  // remembered string included `venue=<id>`. Restoration must still bring
+  // back FILTERS, but never a stale entity selection — "selected/open
+  // entity" is explicitly not list state per the nav-state contract.
+  test('resolveHashForSection strips a stale entity-selection key but keeps every other remembered filter', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('venues-catalog', 'city=C%C3%B3rdoba&status=merged&venue=abc-123')
+      const hash = resolveHashForSection('venues-catalog', '')
+      assert.equal(hash, '#/venues-catalog?city=C%C3%B3rdoba&status=merged')
+      assert.ok(!hash.includes('venue='), 'the stale venue selection must not be restored')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: a remembered query that is ONLY an entity selection (no other filters) restores to the bare section', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'event=tm-xyz')
+      assert.equal(resolveHashForSection('crear-evento', ''), '#/crear-evento')
+    } finally { cleanup() }
+  })
+
+  test('resolveHashForSection: the same stripping applies to crear-evento\'s `event` key', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo&provider=alpogo&event=tm-xyz')
+      const hash = resolveHashForSection('crear-evento', '')
+      assert.equal(hash, '#/crear-evento?search=camilo&provider=alpogo')
+    } finally { cleanup() }
+  })
+
   test('when sessionStorage is unavailable, everything degrades to safe no-ops', () => {
     // No installFakeSessionStorage() call — window.sessionStorage genuinely absent.
     assert.equal(recallSectionQuery('crear-evento'), null)
     rememberSectionQuery('crear-evento', 'search=x') // must not throw
     assert.equal(resolveHashForSection('crear-evento', ''), '#/crear-evento')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Loop 2 (entity navigation) — the Provider destination's query-param
+// contract, and buildEntityHash. Mirrors the venues-catalog/reglas test
+// shape from Loop 1A above.
+// ---------------------------------------------------------------------------
+describe('nav-config: parseHash — Provider destination (provider)', () => {
+  test('no query params yields all defaults', () => {
+    assert.deepEqual(parseHash('#/provider').providerRoute, DEFAULT_PROVIDER_ROUTE)
+  })
+
+  test('parses a provider key', () => {
+    assert.equal(parseHash('#/provider?key=ticketmaster').providerRoute.key, 'ticketmaster')
+  })
+
+  test('provider key is not validated against a fixed enum — backend/pipeline-owned vocabulary (same stance as crear-evento\'s provider filter)', () => {
+    assert.equal(parseHash('#/provider?key=some_future_provider').providerRoute.key, 'some_future_provider')
+  })
+
+  test('empty/missing key yields null, not empty string', () => {
+    assert.equal(parseHash('#/provider?key=').providerRoute.key, null)
+    assert.equal(parseHash('#/provider').providerRoute.key, null)
+  })
+
+  test('provider key is length-capped at 50 chars, same as the Event Catalog provider filter', () => {
+    const long = 'a'.repeat(500)
+    assert.equal(parseHash(`#/provider?key=${long}`).providerRoute.key.length, 50)
+  })
+})
+
+describe('nav-config: buildHash — Provider destination (provider)', () => {
+  test('all-default providerRoute produces a bare section hash', () => {
+    assert.equal(buildHash('provider', null, DEFAULT_PROVIDER_ROUTE), '#/provider')
+  })
+
+  test('a provider key serializes', () => {
+    assert.equal(buildHash('provider', null, { key: 'ticketmaster' }), '#/provider?key=ticketmaster')
+  })
+
+  test('round-trips through parseHash', () => {
+    const hash = buildHash('provider', null, { key: 'alpogo' })
+    assert.equal(parseHash(hash).providerRoute.key, 'alpogo')
+  })
+
+  test('providerRoute state ignored on non-provider sections', () => {
+    assert.equal(buildHash('conflicts', null, { key: 'ticketmaster' }), '#/conflicts')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// buildEntityHash — the one small shared helper Loop 2 introduces (§N).
+// ---------------------------------------------------------------------------
+describe('nav-config: buildEntityHash', () => {
+  test('1. Event entity ID round-trips', () => {
+    const hash = buildEntityHash('crear-evento', 'tm-G5dIZ_6K9FSKe')
+    assert.equal(hash, '#/crear-evento?event=tm-G5dIZ_6K9FSKe')
+    assert.equal(parseHash(hash).eventCatalog.event, 'tm-G5dIZ_6K9FSKe')
+  })
+
+  test('2. Venue entity ID round-trips', () => {
+    const hash = buildEntityHash('venues-catalog', '616c57d9-c590-4f36-a562-312ecd539f74')
+    assert.equal(hash, '#/venues-catalog?venue=616c57d9-c590-4f36-a562-312ecd539f74')
+    assert.equal(parseHash(hash).venueCatalog.venue, '616c57d9-c590-4f36-a562-312ecd539f74')
+  })
+
+  test('3. Provider key round-trips', () => {
+    const hash = buildEntityHash('provider', 'ticketmaster')
+    assert.equal(hash, '#/provider?key=ticketmaster')
+    assert.equal(parseHash(hash).providerRoute.key, 'ticketmaster')
+  })
+
+  test('6. invalid/missing IDs fail safely — null/empty/undefined entityId yields a bare section hash, never throws', () => {
+    assert.equal(buildEntityHash('crear-evento', null), '#/crear-evento')
+    assert.equal(buildEntityHash('crear-evento', undefined), '#/crear-evento')
+    assert.equal(buildEntityHash('crear-evento', ''), '#/crear-evento')
+    assert.equal(buildEntityHash('venues-catalog', null), '#/venues-catalog')
+    assert.equal(buildEntityHash('provider', null), '#/provider')
+  })
+
+  test('6b. an unknown/invalid section falls back to the dashboard, never throws', () => {
+    assert.equal(buildEntityHash('not-a-real-section', 'abc'), '#/dashboard')
+  })
+
+  test('6c. a section with genuinely no entity-selection concept (conflicts) yields a bare section hash', () => {
+    assert.equal(buildEntityHash('conflicts', 'abc'), '#/conflicts')
+  })
+
+  test('6d. reglas resolves through ENTITY_SELECTION_KEY\'s rule mapping (shared with resolveHashForSection\'s stale-selection stripping), even though no current caller uses it this way', () => {
+    assert.equal(buildEntityHash('reglas', 'abc'), '#/reglas?rule=abc')
+  })
+
+  test('7. Provider keys are URL-encoded safely — a key containing special characters round-trips exactly', () => {
+    // Real provider keys are lowercase-alnum today (verified live — 7
+    // distinct values, no spaces/symbols), but the encoding mechanism itself
+    // (URLSearchParams) must not corrupt an unusual value if one ever
+    // appears, same defensive posture as the existing search-param handling.
+    const weird = 'some provider & co/2026'
+    const hash = buildEntityHash('provider', weird)
+    assert.equal(parseHash(hash).providerRoute.key, weird)
+  })
+
+  test('7b. Event/Venue ids with URL-meaningful characters round-trip exactly', () => {
+    const weirdEventId = 'tm-G5dIZ_6K9FSKe&x=1'
+    const hash = buildEntityHash('crear-evento', weirdEventId)
+    assert.equal(parseHash(hash).eventCatalog.event, weirdEventId)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Collection-state preservation across entity selection (§4/§5 of the Loop 2
+// automated-test requirements). App.jsx's navigateToEntity itself is not
+// directly unit-testable here (it lives in a React component with live
+// closures over eventCatalogState etc.) — but the CONTRACT it depends on is:
+// merging an entity-selection patch onto an EXISTING section state (via
+// buildHash's serializeParams merge-onto-defaults-then-overlay behavior)
+// must preserve every other already-set filter key. These tests pin that
+// contract at the nav-config layer, which is what navigateToEntity's
+// `updateEventCatalog({ event: entityId })` call ultimately relies on.
+// ---------------------------------------------------------------------------
+describe('nav-config: collection filters survive entity selection (buildHash merge contract)', () => {
+  test('4. selecting an Event preserves existing search/provider/page-adjacent filters', () => {
+    const before = { search: 'camilo', provider: 'alpogo', origin: 'provider', sort: 'date_desc' }
+    // Simulates updateEventCatalog's `{ ...prev, ...patch }` merge, prev
+    // being the state BEFORE selection.
+    const afterSelection = { ...before, event: 'tm-xyz' }
+    const hash = buildHash('crear-evento', null, afterSelection)
+    const parsed = parseHash(hash).eventCatalog
+    assert.equal(parsed.search, 'camilo')
+    assert.equal(parsed.provider, 'alpogo')
+    assert.equal(parsed.origin, 'provider')
+    assert.equal(parsed.sort, 'date_desc')
+    assert.equal(parsed.event, 'tm-xyz')
+  })
+
+  test('4b. selecting a Venue preserves existing city/status/order filters', () => {
+    const before = { city: 'Córdoba', status: 'merged', order: 'name', page: 2 }
+    const afterSelection = { ...before, venue: 'v1' }
+    const hash = buildHash('venues-catalog', null, afterSelection)
+    const parsed = parseHash(hash).venueCatalog
+    assert.equal(parsed.city, 'Córdoba')
+    assert.equal(parsed.status, 'merged')
+    assert.equal(parsed.order, 'name')
+    assert.equal(parsed.page, 2)
+    assert.equal(parsed.venue, 'v1')
+  })
+
+  test('5. an explicit deep link (buildHash\'s crear-evento/sectionState path) always wins over anything remembered — resolveHashForSection is bypassed entirely when sectionState is explicit', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('crear-evento', 'search=camilo')
+      // navigateToEntity-equivalent: explicit sectionState passed directly
+      // to buildHash, never routed through resolveHashForSection.
+      const hash = buildHash('crear-evento', null, { search: 'camilo', event: 'tm-xyz' })
+      assert.equal(hash, '#/crear-evento?search=camilo&event=tm-xyz')
+    } finally { cleanup() }
   })
 })

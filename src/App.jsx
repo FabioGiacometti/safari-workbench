@@ -4,6 +4,7 @@ import VenueCandidates from './VenueCandidates.jsx'
 import VenueCatalog from './VenueCatalog.jsx'
 import VenueDiscrepancies from './VenueDiscrepancies.jsx'
 import EventCatalog from './EventCatalog.jsx'
+import ProviderDetail from './ProviderDetail.jsx'
 import GeoEntityCombobox from './GeoEntityCombobox.jsx'
 import GeoEntityCreateForm from './GeoEntityCreateForm.jsx'
 import RulesScreen from './RulesScreen.jsx'
@@ -1059,6 +1060,9 @@ export default function App({ session, onSignOut }) {
   // resolveHashForSection/rememberSectionQuery).
   const [venueCatalogState, setVenueCatalogState]   = useState(initialNav.venueCatalog)
   const [rulesScreenState, setRulesScreenState]     = useState(initialNav.rulesScreen)
+  // Loop 2 (entity navigation) — the minimal Provider destination's whole
+  // state is just the selected provider key.
+  const [providerRouteState, setProviderRouteState] = useState(initialNav.providerRoute)
   const [collapsed, setCollapsed]                   = useState(false)
   const [conflicts, setConflicts]                   = useState([])
   const [selected, setSelected]                     = useState(null)
@@ -1374,14 +1378,78 @@ export default function App({ session, onSignOut }) {
     })
   }, [])
 
+  // Loop 2 (entity navigation) — the minimal Provider destination has no
+  // filters of its own; only the selected key ever changes.
+  const updateProviderRoute = useCallback((patch) => {
+    setProviderRouteState(prev => {
+      const next = { ...prev, ...patch }
+      const hash = buildHash('provider', null, next)
+      if (window.location.hash !== hash) {
+        window.location.hash = hash
+      }
+      return next
+    })
+  }, [])
+
+  // navigateToEntity — Loop 2's one small addition to the Loop 1A
+  // navigation contract: "go to this section, selecting exactly this
+  // entity, while KEEPING whatever collection state that section already
+  // has" (search/provider/page, etc.) — the "do not erase collection state
+  // simply because an entity detail was opened" requirement. This is why it
+  // is NOT simply `goToSection(section, null, {[key]: id})`: that call would
+  // pass sectionState explicitly and so bypass resolveHashForSection
+  // entirely, resetting every OTHER filter on that section back to its
+  // default. Instead this merges the entity-selection patch onto whichever
+  // of eventCatalogState/venueCatalogState/providerRouteState is currently
+  // live in memory — the same "patch merges onto existing state" contract
+  // updateEventCatalog/updateVenueCatalog already use for ordinary filter
+  // changes, just reused for a cross-section jump. Not a generic entity
+  // registry: it is a 3-branch if/else naming the exact three destinations
+  // this loop defines, nothing dynamic.
+  const navigateToEntity = useCallback((section, entityId) => {
+    const resolved = resolveSection(section)
+    setActiveSectionState(resolved)
+    if (resolved === 'crear-evento')   { updateEventCatalog({ event: entityId }); return }
+    if (resolved === 'venues-catalog') { updateVenueCatalog({ venue: entityId }); return }
+    if (resolved === 'provider')       { updateProviderRoute({ key: entityId }); return }
+  }, [updateEventCatalog, updateVenueCatalog, updateProviderRoute])
+
+  // Provider → Events (Loop 2 §E/H). Reuses the Event Catalog's EXISTING
+  // provider filter — no Provider-specific event list. Deliberately goes
+  // through goToSection's explicit-sectionState path (builds fresh from
+  // EVENT_CATALOG_PARAM_DEFAULTS), not updateEventCatalog/navigateToEntity
+  // (which merge onto whatever Events last had) — this is a full filter
+  // change reflecting explicit operator intent ("show me THIS provider's
+  // events"), not a "resume where I left off" navigation, so stale
+  // search/status/date filters from an unrelated earlier session should not
+  // silently narrow the results.
+  const viewProviderEvents = useCallback((providerKey) => {
+    goToSection('crear-evento', null, { provider: providerKey, origin: 'provider' })
+  }, [goToSection])
+
   // Keep state in sync with back/forward navigation and any direct hash edits.
+  //
+  // Also remembers the resulting state for restorable sections (Loop 2 fix —
+  // this was a real gap predating this loop: updateEventCatalog/
+  // updateVenueCatalog/updateRulesScreen already call rememberSectionQuery
+  // on every IN-APP filter change, but state that arrives via a direct hash
+  // edit — a pasted deep link, a bookmark, browser Back/Forward landing on a
+  // filtered URL, or Loop 2's own navigateToEntity/goToSection assigning
+  // window.location.hash directly — only ever went through THIS listener,
+  // which never remembered anything. Discovered via Playwright: opening a
+  // filtered Events URL directly, then round-tripping through the sidebar,
+  // failed to restore those filters. Remembering here too closes that gap
+  // for every path that changes the hash, not just the in-app-filter-change
+  // path.
   useEffect(() => {
     const onHashChange = () => {
       const parsed = parseHash(window.location.hash)
       setActiveSectionState(parsed.section)
-      if (parsed.section === 'reglas') setRulesScreenState(parsed.rulesScreen)
-      if (parsed.section === 'crear-evento') setEventCatalogState(parsed.eventCatalog)
-      if (parsed.section === 'venues-catalog') setVenueCatalogState(parsed.venueCatalog)
+      const queryString = window.location.hash.split('?')[1] ?? ''
+      if (parsed.section === 'reglas') { setRulesScreenState(parsed.rulesScreen); rememberSectionQuery('reglas', queryString) }
+      if (parsed.section === 'crear-evento') { setEventCatalogState(parsed.eventCatalog); rememberSectionQuery('crear-evento', queryString) }
+      if (parsed.section === 'venues-catalog') { setVenueCatalogState(parsed.venueCatalog); rememberSectionQuery('venues-catalog', queryString) }
+      if (parsed.section === 'provider') setProviderRouteState(parsed.providerRoute)
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
@@ -1394,6 +1462,7 @@ export default function App({ session, onSignOut }) {
     const stateForSection = activeSection === 'reglas' ? rulesScreenState
       : activeSection === 'crear-evento' ? eventCatalogState
       : activeSection === 'venues-catalog' ? venueCatalogState
+      : activeSection === 'provider' ? providerRouteState
       : null
     const expected = buildHash(activeSection, null, stateForSection)
     if (!window.location.hash) {
@@ -1449,7 +1518,7 @@ export default function App({ session, onSignOut }) {
     )
   }
 
-  if (activeSection === 'venues' || activeSection === 'venues-catalog' || activeSection === 'discrepancies' || activeSection === 'crear-evento' || activeSection === 'reglas') {
+  if (activeSection === 'venues' || activeSection === 'venues-catalog' || activeSection === 'discrepancies' || activeSection === 'crear-evento' || activeSection === 'reglas' || activeSection === 'provider') {
     return (
       <AppShell {...shellProps}>
         {activeSection === 'venues'          && <VenueCandidates />}
@@ -1457,6 +1526,7 @@ export default function App({ session, onSignOut }) {
           <VenueCatalog
             filters={venueCatalogState}
             onFiltersChange={updateVenueCatalog}
+            onNavigateToEvent={(eventId) => navigateToEntity('crear-evento', eventId)}
           />
         )}
         {activeSection === 'discrepancies'   && <VenueDiscrepancies />}
@@ -1472,6 +1542,15 @@ export default function App({ session, onSignOut }) {
             filters={eventCatalogState}
             onFiltersChange={updateEventCatalog}
             venueLabel={eventCatalogVenueLabel}
+            onNavigateToVenue={(venueId) => navigateToEntity('venues-catalog', venueId)}
+            onNavigateToProvider={(providerKey) => navigateToEntity('provider', providerKey)}
+          />
+        )}
+        {activeSection === 'provider'        && (
+          <ProviderDetail
+            providerKey={providerRouteState.key}
+            onBack={() => window.history.back()}
+            onViewEvents={viewProviderEvents}
           />
         )}
       </AppShell>

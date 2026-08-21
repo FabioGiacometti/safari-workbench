@@ -168,11 +168,17 @@ function RuleTableRow({ rule, onSelect }) {
 }
 
 function RuleCard({ rule, onSelect }) {
+  // div[role=button] rather than <button>: ActionsMenu below renders its own
+  // <button> — a <button> descendant of a <button> is invalid HTML. Same
+  // pattern App.jsx's ClusterItem already established.
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       data-testid={`rule-row-${rule.id}`}
       onClick={() => onSelect(rule)}
-      className={`w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 ${rule.status === 'disabled' ? 'opacity-60' : ''}`}
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(rule) }}
+      className={`w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer ${rule.status === 'disabled' ? 'opacity-60' : ''}`}
     >
       <div className="flex items-start justify-between gap-2">
         <span className="font-semibold text-gray-900 text-xs leading-snug">
@@ -192,7 +198,7 @@ function RuleCard({ rule, onSelect }) {
         <StatusBadge status={rule.status} />
         <span className="text-[10px] text-gray-400 ml-auto">{fmtDate(rule.updated_at)}</span>
       </div>
-    </button>
+    </div>
   )
 }
 

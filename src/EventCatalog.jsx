@@ -101,7 +101,9 @@ const PROVIDER_LABELS = {
   ticketmaster: 'Ticketmaster',
 }
 
-function providerLabel(p) {
+// Exported: ProviderDetail.jsx (Loop 2 — Event → Provider destination) is a
+// second real consumer of the same provider-key → display-label mapping.
+export function providerLabel(p) {
   return PROVIDER_LABELS[p] ?? p
 }
 
@@ -444,10 +446,16 @@ function EventCard({ event, onSelect, onHide, onUnhide, busyId }) {
   const busy = busyId === event.id
   const thumbUrl = Array.isArray(event.media) && event.media[0]?.url ? event.media[0].url : null
 
+  // div[role=button] rather than <button>: EventActionsMenu below renders
+  // its own <button> — a <button> descendant of a <button> is invalid HTML.
+  // Same pattern App.jsx's ClusterItem already established.
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(event.id)}
-      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 flex gap-3"
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(event.id) }}
+      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 flex gap-3 cursor-pointer"
     >
       {thumbUrl && (
         <img
@@ -475,7 +483,7 @@ function EventCard({ event, onSelect, onHide, onUnhide, busyId }) {
         </div>
         <div className="mt-1.5"><EventBadges event={event} /></div>
       </div>
-    </button>
+    </div>
   )
 }
 
@@ -488,7 +496,7 @@ function extractionMetaSummary(meta) {
   return { extractor_version, extracted_at, confidence, low_confidence_fields }
 }
 
-function ProviderEventDetail({ event, onBack, onRefresh }) {
+function ProviderEventDetail({ event, onBack, onRefresh, onNavigateToVenue, onNavigateToProvider }) {
   const [showRaw, setShowRaw] = useState(false)
   const [current, setCurrent] = useState(event)
   const [busy, setBusy]       = useState(false)
@@ -523,9 +531,17 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
       <button onClick={onBack} className="text-blue-500 hover:text-blue-700 mb-3 text-[11px]">← Volver</button>
 
       <div className="flex items-center gap-2 mb-3 flex-wrap">
-        <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-sky-100 text-sky-700">
+        {/* Event → Provider (Loop 2 §C). Provider identity is stable/
+            normalized (verified live — 7 distinct lowercase values, no case
+            aliases), so the raw key is used directly as the navigation
+            target, no separate provider registry. */}
+        <button
+          onClick={() => onNavigateToProvider?.(current.provider)}
+          className="px-2 py-0.5 rounded font-semibold text-[10px] bg-sky-100 text-sky-700 hover:bg-sky-200"
+          title={`Ver proveedor: ${providerLabel(current.provider)}`}
+        >
           {providerLabel(current.provider)}
-        </span>
+        </button>
         {current.hidden_at && (
           <span className="px-2 py-0.5 rounded font-semibold text-[10px] bg-gray-200 text-gray-600">Oculto</span>
         )}
@@ -554,8 +570,26 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
 
       <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
         <span><strong>ID:</strong> <span className="font-mono">{current.id}</span></span>
-        <span><strong>Proveedor:</strong> {providerLabel(current.provider)}</span>
-        <span><strong>Venue:</strong> {current.venue_name ?? '—'}</span>
+        <span>
+          <strong>Proveedor:</strong>{' '}
+          <button onClick={() => onNavigateToProvider?.(current.provider)} className="text-blue-600 hover:text-blue-800 hover:underline">
+            {providerLabel(current.provider)}
+          </button>
+        </span>
+        <span>
+          <strong>Venue:</strong>{' '}
+          {/* Event → Venue (Loop 2 §B). Missing/unresolvable venue_id
+              preserves the plain text instead of a fake destination — see
+              onNavigateToVenue's own guard in App.jsx/navigateToEntity,
+              which simply does nothing useful without a real id, and the
+              venue detail panel's own "not found" handling if the id is
+              stale. */}
+          {current.venue_id ? (
+            <button onClick={() => onNavigateToVenue?.(current.venue_id)} className="text-blue-600 hover:text-blue-800 hover:underline">
+              {current.venue_name ?? current.venue_id}
+            </button>
+          ) : (current.venue_name ?? '—')}
+        </span>
         <span><strong>Fecha:</strong> {dateStr}{current.start_time ? ` ${current.start_time}` : ''}</span>
         <span><strong>Ciudad:</strong> {current.city ?? '—'}</span>
         <span><strong>Coords:</strong> {current.effective_lat?.toFixed?.(4) ?? current.lat?.toFixed?.(4) ?? '—'}, {current.effective_lng?.toFixed?.(4) ?? current.lng?.toFixed?.(4) ?? '—'}</span>
@@ -619,7 +653,7 @@ function ProviderEventDetail({ event, onBack, onRefresh }) {
 
 // ─── Detail panel dispatcher ────────────────────────────────────────────────
 
-function DetailPanel({ eventId, onBack, onRefresh }) {
+function DetailPanel({ eventId, onBack, onRefresh, onNavigateToVenue, onNavigateToProvider }) {
   const [event, setEvent]     = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState(null)
@@ -653,9 +687,9 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
   if (!event) return null
 
   if (isManualEvent(event)) {
-    return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} />
+    return <EventDetail eventSummary={{ id: event.id }} onBack={onBack} onRefresh={onRefresh} onNavigateToVenue={onNavigateToVenue} />
   }
-  return <ProviderEventDetail event={event} onBack={onBack} onRefresh={onRefresh} />
+  return <ProviderEventDetail event={event} onBack={onBack} onRefresh={onRefresh} onNavigateToVenue={onNavigateToVenue} onNavigateToProvider={onNavigateToProvider} />
 }
 
 // ─── Root: EventCatalog ──────────────────────────────────────────────────────
@@ -672,7 +706,7 @@ function DetailPanel({ eventId, onBack, onRefresh }) {
 // would otherwise re-run the ~7-probe provider skip-scan on every click).
 const FACET_SCOPE_KEYS = ['origin', 'venue', 'search', 'temporal', 'date_from', 'date_to']
 
-export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
+export default function EventCatalog({ filters, onFiltersChange, venueLabel, onNavigateToVenue, onNavigateToProvider }) {
   const [page, setPage]         = useState(0)
   const [events, setEvents]     = useState([])
   const [total, setTotal]       = useState(null)
@@ -857,7 +891,13 @@ export default function EventCatalog({ filters, onFiltersChange, venueLabel }) {
   if (selectedId) {
     return (
       <div className="h-full overflow-y-auto">
-        <DetailPanel eventId={selectedId} onBack={backToList} onRefresh={refresh} />
+        <DetailPanel
+          eventId={selectedId}
+          onBack={backToList}
+          onRefresh={refresh}
+          onNavigateToVenue={onNavigateToVenue}
+          onNavigateToProvider={onNavigateToProvider}
+        />
       </div>
     )
   }

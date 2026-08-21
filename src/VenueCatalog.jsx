@@ -154,7 +154,7 @@ function Pill({ children, color = 'gray' }) {
 // VenueDetail — panel derecho
 // ---------------------------------------------------------------------------
 
-function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
+function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onNavigateToEvent }) {
   const [venue, setVenue]               = useState(null)
   const [genres, setGenres]             = useState([])
   const [events, setEvents]             = useState([])
@@ -372,12 +372,20 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge }) {
           <p className="text-gray-400">Sin eventos activos.</p>
         ) : (
           <div className="space-y-1">
+            {/* Venue → Event (Loop 2 §A). Event title is the primary
+                navigation affordance — opens the exact Event, not a filtered
+                list. No separate "Abrir" button; the title itself is the
+                interactive target. */}
             {events.map(e => (
-              <div key={e.id} className="flex gap-2 items-baseline py-1 border-b border-gray-100 last:border-0">
+              <button
+                key={e.id}
+                onClick={() => onNavigateToEvent?.(e.id)}
+                className="w-full flex gap-2 items-baseline py-1 border-b border-gray-100 last:border-0 text-left hover:bg-gray-50"
+              >
                 <span className="text-gray-400 w-20 shrink-0 font-mono">{fmtEventDate(e.year, e.month, e.day)}</span>
-                <span className="text-gray-800 flex-1 truncate">{e.title}</span>
+                <span className="text-blue-600 hover:text-blue-800 hover:underline flex-1 truncate">{e.title}</span>
                 <span className="text-gray-400 shrink-0">{e.provider}</span>
-              </div>
+              </button>
             ))}
           </div>
         )}
@@ -729,10 +737,17 @@ function VenueTableRow({ venue, onSelect }) {
 
 function VenueCard({ venue, onSelect }) {
   const isMerged = !!venue.merged_into
+  // div[role=button] rather than <button>: ActionsMenu below renders its own
+  // <button> — a <button> descendant of a <button> is invalid HTML (browsers
+  // render the inner control unreliably). Same pattern App.jsx's ClusterItem
+  // already established for the identical nested-checkbox problem.
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(venue.id)}
-      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50"
+      onKeyDown={e => { if (e.key === 'Enter') onSelect(venue.id) }}
+      className="w-full text-left px-3 py-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
     >
       <div className="flex items-start justify-between gap-2">
         <span className={`font-semibold text-xs leading-snug ${isMerged ? 'line-through text-gray-400' : 'text-gray-900'}`}>
@@ -747,7 +762,7 @@ function VenueCard({ venue, onSelect }) {
         {venue.real_event_count ?? 0} eventos · {fmtDate(venue.updated_at)}
       </div>
       <div className="mt-1.5"><QualityBadges venue={venue} /></div>
-    </button>
+    </div>
   )
 }
 
@@ -829,7 +844,7 @@ function DuplicateGroups({ groups, counts, loading, error, onProposeMerge, onSel
 //   { search, city, status, noCity, drift, order, venue, page }
 // URL-persisted the same way EventCatalog's filters are (nav-state loop —
 // previously all of this was local-only useState, lost on section switch).
-export default function VenueCatalog({ filters, onFiltersChange }) {
+export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEvent }) {
   // List state (not URL-persisted — transient fetch results, not filters)
   const [rows, setRows]           = useState([])
   const [total, setTotal]         = useState(0)
@@ -1032,6 +1047,7 @@ export default function VenueCatalog({ filters, onFiltersChange }) {
               onNavigateTo={(id) => handleSelectVenue(id)}
               onEditRequest={() => { setSaveResult(null); setEditMode(true) }}
               onProposeMerge={(venue) => handleProposeMerge(venue)}
+              onNavigateToEvent={onNavigateToEvent}
             />
           </>
         )}

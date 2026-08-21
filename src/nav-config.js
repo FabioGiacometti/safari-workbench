@@ -16,6 +16,12 @@ export const DEFAULT_SECTION = 'dashboard'
 // Flat list of every valid leaf section id, in sidebar order. Parent group
 // headers ('venues-group', 'data-quality-group') are NOT section ids — they
 // are not navigable/addressable on their own, only their children are.
+// 'provider' (Loop 2 — entity navigation) is a DESTINATION, not a browsable
+// collection: it has no `group` and is never rendered in the sidebar (see
+// Sidebar.jsx — it only ever iterates SECTIONS entries that belong to a
+// group, or the explicit topLevel list). It exists purely so Event →
+// Provider has one deterministic URL to land on, same grammar as every
+// other section (`#/provider?key=<providerKey>`).
 export const SECTIONS = [
   { id: 'dashboard',      label: 'Inicio',                  group: null,           topLevel: true },
   { id: 'crear-evento',   label: 'Eventos',                 group: null,           topLevel: true },
@@ -24,6 +30,7 @@ export const SECTIONS = [
   { id: 'discrepancies',  label: 'Discrepancias',           group: 'venues',       topLevel: false },
   { id: 'conflicts',      label: 'Conflictos',              group: 'data-quality', topLevel: false },
   { id: 'reglas',         label: 'Reglas canónicas',        group: 'data-quality', topLevel: false },
+  { id: 'provider',       label: 'Proveedor',               group: null,           topLevel: false },
 ]
 
 // Group headers, in sidebar order. 'items' lists member section ids in
@@ -125,6 +132,15 @@ const RULES_PARAM_DEFAULTS = {
   status:   'active',  // '' | 'active' | 'disabled'
   page:     0,
   rule:     null,       // selected rule id (detail panel) — was the old sole `?rule=` contract
+}
+
+// Loop 2 (entity navigation) — the minimal Provider destination's ENTIRE
+// state: which provider key is being viewed. No filters/search/pagination —
+// this section has no collection of its own (see EventCatalog's existing
+// provider filter, which the "Ver eventos" action on this destination reuses
+// instead of duplicating a provider-scoped list).
+const PROVIDER_PARAM_DEFAULTS = {
+  key: null, // provider key, e.g. 'ticketmaster' — see events.js's discoverProviderFacets for the authoritative value set
 }
 
 const VALID_ORIGIN_VALUES     = new Set(['all', 'manual', 'provider'])
@@ -229,6 +245,15 @@ function sanitizeRulesParams(params) {
   }
 }
 
+// Provider key sanitizer — mirrors sanitizeProviderParam's "backend/
+// pipeline-owned vocabulary, don't hardcode it" stance above: any non-empty
+// string up to 50 chars round-trips as-is, same trust boundary the Event
+// Catalog's own provider filter already applies. An empty/missing key
+// yields null (no provider selected) rather than a parse error.
+function sanitizeProviderRouteParams(params) {
+  return { key: sanitizeProviderParam(params.get('key')) }
+}
+
 // Generic param-object → query-string serializer shared by the three
 // per-section state contracts below. Omits a key when its value equals the
 // section's own default (keeps URLs short/stable) OR is null/undefined
@@ -279,6 +304,7 @@ export function parseHash(hash) {
       eventCatalog: { ...EVENT_CATALOG_PARAM_DEFAULTS },
       venueCatalog: { ...VENUE_CATALOG_PARAM_DEFAULTS },
       rulesScreen: { ...RULES_PARAM_DEFAULTS },
+      providerRoute: { ...PROVIDER_PARAM_DEFAULTS },
     }
   }
 
@@ -286,11 +312,12 @@ export function parseHash(hash) {
   const section = resolveSection(pathPart)
   const params = new URLSearchParams(queryPart ?? '')
 
-  const eventCatalog = sanitizeEventCatalogParams(params)
-  const venueCatalog = sanitizeVenueCatalogParams(params)
-  const rulesScreen  = sanitizeRulesParams(params)
+  const eventCatalog  = sanitizeEventCatalogParams(params)
+  const venueCatalog  = sanitizeVenueCatalogParams(params)
+  const rulesScreen   = sanitizeRulesParams(params)
+  const providerRoute = sanitizeProviderRouteParams(params)
 
-  return { section, ruleId: rulesScreen.rule, eventCatalog, venueCatalog, rulesScreen }
+  return { section, ruleId: rulesScreen.rule, eventCatalog, venueCatalog, rulesScreen, providerRoute }
 }
 
 // Serializes back into a hash string, e.g. "#/reglas?rule=42" or
@@ -331,7 +358,50 @@ export function buildHash(section, ruleId, sectionState) {
     return qs ? `${base}?${qs}` : base
   }
 
+  if (safeSection === 'provider' && sectionState) {
+    const qs = serializeParams(sectionState, PROVIDER_PARAM_DEFAULTS).toString()
+    return qs ? `${base}?${qs}` : base
+  }
+
   return base
+}
+
+// ---------------------------------------------------------------------------
+// Maps each section to the query key that holds its single "currently
+// selected/open entity" (as opposed to a filter). Used by both
+// buildEntityHash below (build a link to one specific entity) and
+// resolveHashForSection further down (strip a stale selection when
+// restoring REMEMBERED state on a bare sidebar click — see that function's
+// comment for why). 'reglas' → 'rule' is included for completeness/
+// consistency even though no current caller uses buildEntityHash('reglas',
+// …) yet (RulesScreen's own selection goes through updateRulesScreen
+// instead) — resolveHashForSection needs it regardless.
+const ENTITY_SELECTION_KEY = {
+  'crear-evento':   'event',
+  'venues-catalog': 'venue',
+  provider:         'key',
+  reglas:           'rule',
+}
+
+// buildEntityHash — Loop 2 (entity navigation). A tiny convenience wrapper
+// around buildHash for the one repeated, error-prone shape entity links
+// actually need: "go to this section, selecting exactly this one entity,
+// nothing else." Justified now (not earlier) because three call sites need
+// it identically: Venue→Event, Event→Venue, Event/Provider-destination→
+// Provider — each previously would have had to hand-write
+// `buildHash(section, null, {[key]: id})` with the entity-key name
+// (event/venue/key) memorized per section. NOT a generic entity registry —
+// it has no knowledge of entity TYPES beyond this fixed mapping, and callers
+// that need to preserve collection state alongside the selection (the Loop
+// 1A "don't erase filters" requirement) still merge onto their own live
+// state themselves (see App.jsx's navigateToEntity) rather than this helper
+// reaching into other components' state.
+
+export function buildEntityHash(section, entityId) {
+  const safeSection = resolveSection(section)
+  const selectionKey = ENTITY_SELECTION_KEY[safeSection]
+  if (!selectionKey || entityId == null || entityId === '') return `#/${safeSection}`
+  return buildHash(safeSection, null, { [selectionKey]: entityId })
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +481,18 @@ const RESTORABLE_SECTIONS = new Set(['crear-evento', 'venues-catalog', 'reglas']
 // bare defaults. An explicit `explicitQueryString` (non-empty) always wins
 // and is returned as-is, NEVER overwritten by a remembered state — this is
 // the deep-link-precedence guarantee.
+//
+// Loop 2 correction: the remembered query string can carry BOTH filters
+// (search/status/order/…) AND a selected-entity id (event=/venue=/rule=) —
+// they share one query string, and Loop 2 now remembers state from every
+// hash change (including opening one specific entity directly), not just
+// in-app filter edits. A bare sidebar click restoring straight back into
+// whichever entity happened to be open last is wrong — per the nav-state
+// contract, "selected/open entity" is NOT list state and must not survive
+// a fresh section entry (found live via Playwright: Venue A open → sidebar
+// "Catálogo" → silently reopened Venue A instead of showing the list). Only
+// the entity-selection key (ENTITY_SELECTION_KEY) is stripped here; every
+// other remembered filter still restores normally.
 export function resolveHashForSection(sectionId, explicitQueryString) {
   const safeSection = resolveSection(sectionId)
   const base = `#/${safeSection}`
@@ -420,5 +502,12 @@ export function resolveHashForSection(sectionId, explicitQueryString) {
 
   const recalled = recallSectionQuery(safeSection)
   if (!recalled) return base
-  return `${base}?${recalled}`
+
+  const selectionKey = ENTITY_SELECTION_KEY[safeSection]
+  if (!selectionKey) return `${base}?${recalled}`
+
+  const params = new URLSearchParams(recalled)
+  params.delete(selectionKey)
+  const qs = params.toString()
+  return qs ? `${base}?${qs}` : base
 }

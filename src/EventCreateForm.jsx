@@ -187,7 +187,7 @@ function EventList({ onSelect, refreshKey }) {
 // preserves the existing manual-event workflow exactly as-is (Loop 2 must not
 // broaden or alter these behaviors).
 
-export function EventDetail({ eventSummary, onBack, onRefresh }) {
+export function EventDetail({ eventSummary, onBack, onRefresh, onNavigateToVenue }) {
   const [event, setEvent]           = useState(null)
   const [audit, setAudit]           = useState([])
   const [loading, setLoading]       = useState(true)
@@ -268,7 +268,14 @@ export function EventDetail({ eventSummary, onBack, onRefresh }) {
 
       <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-600 mb-4">
         <span><strong>ID:</strong> <span className="font-mono">{event.id}</span></span>
-        <span><strong>Venue:</strong> {event.venue_name}</span>
+        <span>
+          <strong>Venue:</strong>{' '}
+          {event.venue_id ? (
+            <button onClick={() => onNavigateToVenue?.(event.venue_id)} className="text-blue-600 hover:text-blue-800 hover:underline">
+              {event.venue_name}
+            </button>
+          ) : (event.venue_name ?? '—')}
+        </span>
         <span><strong>Fecha:</strong> {dateStr}{event.start_time ? ` ${event.start_time}` : ''}</span>
         <span><strong>Ciudad:</strong> {event.city}</span>
         <span><strong>Coords:</strong> {event.lat?.toFixed(4)}, {event.lng?.toFixed(4)}</span>
