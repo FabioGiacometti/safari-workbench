@@ -173,10 +173,42 @@ function sanitizeProviderParam(raw) {
   return trimmed ? trimmed.slice(0, 50) : null
 }
 
+// ---------------------------------------------------------------------------
+// Multi-value dimension encoding (UX loop 3 — filter chips).
+//
+// Several dimensions (title search, provider, status, city) can now hold
+// MULTIPLE criteria that combine with OR within the dimension (search terms
+// combine with AND instead — see events.js's applySharedFilters, which is
+// the actual authority on that semantic; this module only encodes/decodes
+// the list). Wire format is a single comma-joined query param value (e.g.
+// `provider=alpogo,autoentrada`) — chosen over repeated params (`provider=a&
+// provider=b`) only because it round-trips through sessionStorage's plain
+// string storage without any extra (de)serialization step, and over JSON
+// because §18 explicitly forbids opaque JSON URL state. Every existing
+// single-value caller/URL keeps working unchanged (a lone value has no comma
+// to split on). Empty/whitespace-only entries are dropped; order is
+// preserved but not meaningful.
+export function encodeMultiValue(values) {
+  return (values ?? []).map(v => String(v).trim()).filter(Boolean).join(',')
+}
+
+export function decodeMultiValue(raw, maxItems = 20, maxLen = 50) {
+  if (!raw) return []
+  const seen = new Set()
+  const out = []
+  for (const part of raw.split(',')) {
+    const v = part.trim().slice(0, maxLen)
+    if (!v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
 function sanitizeEventCatalogParams(params) {
   const venue    = params.get('venue') || null
   const event    = params.get('event') || null
-  const search   = params.get('search') || ''
   const rawOrigin   = params.get('origin')
   const rawTemporal = params.get('temporal')
   const rawSort     = params.get('sort')
@@ -189,10 +221,16 @@ function sanitizeEventCatalogParams(params) {
   return {
     venue,
     event,
-    search,
+    // search/provider/status are now comma-joined MULTI-value strings (see
+    // encodeMultiValue/decodeMultiValue above) — kept as a single string
+    // here (not an array) so this object still serializes byte-identically
+    // through serializeParams' generic String(value) path with no special
+    // casing there; each consumer (EventCatalog.jsx) decodes it into a list
+    // via decodeMultiValue when building chips.
+    search:   decodeMultiValue(params.get('search'), 10, 100).join(','),
     origin:   VALID_ORIGIN_VALUES.has(rawOrigin) ? rawOrigin : EVENT_CATALOG_PARAM_DEFAULTS.origin,
-    provider: sanitizeProviderParam(rawProvider),
-    status:   VALID_STATUS_VALUES.has(rawStatus) ? rawStatus : null,
+    provider: decodeMultiValue(rawProvider).join(',') || null,
+    status:   decodeMultiValue(rawStatus).filter(s => VALID_STATUS_VALUES.has(s)).join(',') || null,
     visibility: VALID_VISIBILITY_VALUES.has(rawVisibility) ? rawVisibility : EVENT_CATALOG_PARAM_DEFAULTS.visibility,
     temporal: VALID_TEMPORAL_VALUES.has(rawTemporal) ? rawTemporal : EVENT_CATALOG_PARAM_DEFAULTS.temporal,
     date_from: DATE_RE.test(rawDateFrom) ? rawDateFrom : '',
@@ -215,8 +253,10 @@ function sanitizeVenueCatalogParams(params) {
   const rawStatus = params.get('status')
   const rawOrder  = params.get('order')
   return {
-    search: params.get('search') || '',
-    city:   params.get('city') || '',
+    // search/city are multi-value (OR within dimension) — see
+    // encodeMultiValue/decodeMultiValue's comment on EventCatalog's search.
+    search: decodeMultiValue(params.get('search'), 10, 100).join(','),
+    city:   decodeMultiValue(params.get('city'), 10, 100).join(','),
     status: VALID_VENUE_STATUS_VALUES.has(rawStatus) ? rawStatus : VENUE_CATALOG_PARAM_DEFAULTS.status,
     noCity: params.get('noCity') === '1',
     drift:  params.get('drift') === '1',

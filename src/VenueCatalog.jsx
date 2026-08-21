@@ -3,8 +3,26 @@ import VenueEditForm from './VenueEditForm.jsx'
 import VenueCreateForm from './VenueCreateForm.jsx'
 import VenueMergeProposeForm from './VenueMergeProposeForm.jsx'
 import { authClient } from './LoginForm.jsx'
-import { buildHash } from './nav-config.js'
-import { ActionsMenu, SearchInput, collectionStatus } from './table-shell.jsx'
+import { buildHash, encodeMultiValue, decodeMultiValue } from './nav-config.js'
+import { ActionsMenu, CriteriaInput, FilterChips, FilterByValueAction, CopyButton, collectionStatus } from './table-shell.jsx'
+
+// search/city are comma-joined multi-value strings on the wire (nav-config.js's
+// VENUE_CATALOG_PARAM_DEFAULTS contract — mirrors EventCatalog.jsx's identical
+// helpers). Decoded to arrays at the point of use.
+function multiValues(raw) {
+  return decodeMultiValue(raw, 20, 100)
+}
+
+function addCriterion(filters, key, value) {
+  const current = multiValues(filters[key])
+  if (current.includes(value)) return filters[key]
+  return encodeMultiValue([...current, value])
+}
+
+function removeCriterion(filters, key, value) {
+  const next = multiValues(filters[key]).filter(v => v !== value)
+  return next.length > 0 ? encodeMultiValue(next) : null
+}
 
 // Venue sort is NOT the 6-key asc/desc grammar Events uses — venues.js's
 // `order` param is a pre-existing fixed 3-value enum ('events'|'name'|
@@ -242,8 +260,15 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onN
 
   const hasDrift = Number(venue.real_event_count) !== Number(venue.stored_event_count)
 
+  // Venue's own media field — a single image_url string (not an array; see
+  // VenueEditForm.jsx's EDITORIAL_FIELDS). No logo/media-array field exists
+  // on the venue model today, confirmed against VenueEditForm's full field
+  // list — so only the one-image case is built (§14 — "if only one image
+  // exists, show one image", no gallery component).
+  const imageUrl = venue.image_url || null
+
   return (
-    <div className="p-5 max-w-2xl text-xs overflow-y-auto h-full">
+    <div className="p-5 text-xs overflow-y-auto h-full">
 
       {/* Partial-load warning — some sub-sections failed to load (non-fatal) */}
       {sectionErrors && Object.keys(sectionErrors).length > 0 && (
@@ -321,6 +346,20 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onN
         </div>
       </div>
 
+      {/* Primary image (§14) — shown BEFORE edit mode, from the venue's own
+          image_url field, no enrichment call. Constrained width, matching
+          Event detail's identical treatment (§9 shared filter-affordance
+          grammar carries over to consistent media presentation too). */}
+      {imageUrl && (
+        <div className="mb-5">
+          <img src={imageUrl} alt="" loading="lazy" className="max-w-sm max-h-64 rounded border border-gray-200 object-cover" />
+          <div className="mt-1 flex items-center gap-2">
+            <span className="text-[10px] text-gray-400 truncate max-w-xs">{imageUrl}</span>
+            <CopyButton value={imageUrl} label="Copiar URL de imagen" />
+          </div>
+        </div>
+      )}
+
       {/* Campos del venue */}
       <Section title="Campos del registro">
         <FieldGrid>
@@ -328,6 +367,8 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onN
           <Field label="display_name"         value={fmt(venue.display_name)} />
           <Field label="city"                 value={fmt(venue.city)} highlight={!venue.city} />
           <Field label="region"               value={fmt(venue.region)} />
+          <Field label="address"              value={fmt(venue.address)} />
+          <Field label="category"             value={fmt(venue.category)} />
           <Field label="fingerprint"          value={fmt(venue.fingerprint)} mono />
           <Field label="lat / lng"            value={venue.lat != null ? `${venue.lat.toFixed(5)}, ${venue.lng.toFixed(5)}` : '—'} mono />
           <Field label="geo_confidence"       value={venue.geo_confidence != null ? `${(venue.geo_confidence * 100).toFixed(1)}%` : '—'} />
@@ -354,6 +395,29 @@ function VenueDetail({ venueId, onNavigateTo, onEditRequest, onProposeMerge, onN
             {genres.map(g => (
               <span key={g.id} className="inline-block mr-1 mb-1 px-1.5 py-0.5 bg-purple-50 text-purple-700 rounded text-[10px]">{g.name}</span>
             ))}
+          </div>
+        )}
+        {venue.description && (
+          <div className="mt-3">
+            <span className="text-gray-400 block mb-0.5">description:</span>
+            <p className="text-gray-700">{venue.description}</p>
+          </div>
+        )}
+        {/* social_links (§15) — read-only, URL fields get a copy action;
+            not every internal field is surfaced, only this one operator-
+            useful URL set already present on the venue record. */}
+        {venue.social_links && typeof venue.social_links === 'object' && Object.keys(venue.social_links).length > 0 && (
+          <div className="mt-3">
+            <span className="text-gray-400 block mb-1">social_links:</span>
+            <div className="space-y-1">
+              {Object.entries(venue.social_links).filter(([, url]) => url).map(([platform, url]) => (
+                <div key={platform} className="flex items-center gap-2">
+                  <span className="text-gray-400 w-16 shrink-0">{platform}</span>
+                  <a href={url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-800 hover:underline truncate max-w-xs">{url}</a>
+                  <CopyButton value={url} />
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Section>
@@ -708,7 +772,7 @@ function QualityBadges({ venue }) {
   )
 }
 
-function VenueTableRow({ venue, onSelect }) {
+function VenueTableRow({ venue, onSelect, onFilterByCity }) {
   const isMerged = !!venue.merged_into
   return (
     <tr
@@ -721,7 +785,12 @@ function VenueTableRow({ venue, onSelect }) {
         </span>
       </td>
       <td className="px-2 py-2 align-top whitespace-nowrap text-gray-500">
-        {venue.city ? (venue.region ? `${venue.city} · ${venue.region}` : venue.city) : <span className="text-amber-600">Sin ciudad</span>}
+        {venue.city ? (
+          <span className="inline-flex items-center gap-1">
+            {venue.region ? `${venue.city} · ${venue.region}` : venue.city}
+            <FilterByValueAction label={venue.city} onClick={() => onFilterByCity(venue.city)} />
+          </span>
+        ) : <span className="text-amber-600">Sin ciudad</span>}
       </td>
       <td className="px-2 py-2 align-top text-right font-mono whitespace-nowrap">{venue.real_event_count ?? 0}</td>
       <td className="px-2 py-2 align-top whitespace-nowrap">
@@ -729,13 +798,16 @@ function VenueTableRow({ venue, onSelect }) {
       </td>
       <td className="px-2 py-2 align-top whitespace-nowrap text-gray-400">{fmtDate(venue.updated_at)}</td>
       <td className="px-2 py-2 align-top text-right">
-        <ActionsMenu actions={[{ label: 'Abrir venue', onClick: () => onSelect(venue.id) }]} />
+        <ActionsMenu actions={[
+          { label: 'Abrir venue', onClick: () => onSelect(venue.id) },
+          ...(venue.city ? [{ label: `Filtrar por ciudad: ${venue.city}`, onClick: () => onFilterByCity(venue.city) }] : []),
+        ]} />
       </td>
     </tr>
   )
 }
 
-function VenueCard({ venue, onSelect }) {
+function VenueCard({ venue, onSelect, onFilterByCity }) {
   const isMerged = !!venue.merged_into
   // div[role=button] rather than <button>: ActionsMenu below renders its own
   // <button> — a <button> descendant of a <button> is invalid HTML (browsers
@@ -753,7 +825,10 @@ function VenueCard({ venue, onSelect }) {
         <span className={`font-semibold text-xs leading-snug ${isMerged ? 'line-through text-gray-400' : 'text-gray-900'}`}>
           {venue.canonical_name}
         </span>
-        <ActionsMenu actions={[{ label: 'Abrir venue', onClick: () => onSelect(venue.id) }]} />
+        <ActionsMenu actions={[
+          { label: 'Abrir venue', onClick: () => onSelect(venue.id) },
+          ...(venue.city ? [{ label: `Filtrar por ciudad: ${venue.city}`, onClick: () => onFilterByCity(venue.city) }] : []),
+        ]} />
       </div>
       <div className="text-[11px] text-gray-400 mt-1">
         {venue.city ? (venue.region ? `${venue.city} · ${venue.region}` : venue.city) : 'Sin ciudad'}
@@ -876,46 +951,61 @@ export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEve
   const page         = filters.page
   const offset       = page * PAGE_SIZE
 
-  // Debounce search/city the same way EventCatalog's Toolbar does — draft
-  // state locally, commit to the controlled filter after 300ms of no typing.
-  const [searchDraft, setSearchDraft] = useState(search)
-  const [cityDraft, setCityDraft]     = useState(city)
-  const searchTimer = useRef(null)
-  useEffect(() => { setSearchDraft(search) }, [search])
-  useEffect(() => { setCityDraft(city) }, [city])
+  // Chip criteria model (UX loop 3 §11/§2) — draft text only, no filtering
+  // until Enter commits it as a criterion. Replaces the previous debounced
+  // free-text search/city inputs entirely (both dimensions now support
+  // multiple OR-joined values — see multiValues/addCriterion above).
+  const [searchDraft, setSearchDraft] = useState('')
+  const [cityDraft, setCityDraft]     = useState('')
 
-  function commitSearch(value) {
-    setSearchDraft(value)
-    if (searchTimer.current) clearTimeout(searchTimer.current)
-    if (value === '') { onFiltersChange({ search: '', page: 0 }); return }
-    searchTimer.current = setTimeout(() => onFiltersChange({ search: value, page: 0 }), 300)
+  function commitSearchTerm(term) {
+    onFiltersChange({ search: addCriterion(filters, 'search', term), page: 0 })
   }
 
-  function commitCity(value) {
-    setCityDraft(value)
-    if (searchTimer.current) clearTimeout(searchTimer.current)
-    if (value === '') { onFiltersChange({ city: '', page: 0 }); return }
-    searchTimer.current = setTimeout(() => onFiltersChange({ city: value, page: 0 }), 300)
+  function commitCityTerm(term) {
+    onFiltersChange({ city: addCriterion(filters, 'city', term), page: 0 })
   }
 
-  const load = useCallback(async () => {
+  function removeSearchTerm(value) {
+    onFiltersChange({ search: removeCriterion(filters, 'search', value), page: 0 })
+  }
+
+  function removeCityTerm(value) {
+    onFiltersChange({ city: removeCriterion(filters, 'city', value), page: 0 })
+  }
+
+  // Filter-from-cell (§12) — City is the only cell-level filter action;
+  // Venue name stays navigate-only (§12 explicit: "Do not make Venue name
+  // itself a filter action").
+  function filterByCity(cityValue) {
+    onFiltersChange({ city: addCriterion(filters, 'city', cityValue), page: 0 })
+  }
+
+  // Out-of-order-response guard (mirrors EventCatalog.jsx's identical fix):
+  // the chip model makes rapid successive filter changes (add/remove a
+  // criterion in quick succession) easy to trigger, and without this guard
+  // a slower earlier request could resolve AFTER a faster later one and
+  // silently overwrite its correct, more recent result.
+  const load = useCallback(() => {
+    let cancelled = false
     setLoading(true)
     setError(null)
     const t0 = performance.now()
-    try {
-      const result = await fetchVenues({ search, city, statusFilter, noCity, driftOnly, order, offset })
-      setRows(result.rows)
-      setTotal(result.total)
-      if (import.meta.env.DEV) {
-        console.log(`[venue-catalog:load] ${result.rows.length} rows in ${(performance.now() - t0).toFixed(0)}ms`)
-      }
-    } catch (err) {
-      setError(err.message)
-    }
-    setLoading(false)
+    fetchVenues({ search, city, statusFilter, noCity, driftOnly, order, offset })
+      .then(result => {
+        if (cancelled) return
+        setRows(result.rows)
+        setTotal(result.total)
+        if (import.meta.env.DEV) {
+          console.log(`[venue-catalog:load] ${result.rows.length} rows in ${(performance.now() - t0).toFixed(0)}ms`)
+        }
+      })
+      .catch(err => { if (!cancelled) setError(err.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [search, city, statusFilter, noCity, driftOnly, order, offset, refreshKey])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => load(), [load])
 
   function refresh() { setRefreshKey(k => k + 1) }
 
@@ -1069,13 +1159,26 @@ export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEve
 
       {/* Filters toolbar */}
       <div className="border-b border-gray-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2 flex-shrink-0">
-        <SearchInput value={searchDraft} onChange={commitSearch} placeholder="Buscar venue…" className="w-48" />
-        <SearchInput value={cityDraft} onChange={commitCity} placeholder="Filtrar ciudad…" className="w-40" />
+        <CriteriaInput
+          value={searchDraft}
+          onChange={setSearchDraft}
+          onCommit={commitSearchTerm}
+          placeholder="Buscar venue… (Enter)"
+          className="w-48"
+          testId="venue-search-input"
+        />
+        <CriteriaInput
+          value={cityDraft}
+          onChange={setCityDraft}
+          onCommit={commitCityTerm}
+          placeholder="Filtrar ciudad… (Enter)"
+          className="w-40"
+        />
         <button
-          onClick={() => commitCity(city.toLowerCase() === 'córdoba' ? '' : 'Córdoba')}
+          onClick={() => multiValues(city).some(c => c.toLowerCase() === 'córdoba') ? removeCityTerm('Córdoba') : filterByCity('Córdoba')}
           className={[
             'text-[10px] px-2 py-1.5 rounded border shrink-0',
-            city.toLowerCase() === 'córdoba' || city.toLowerCase() === 'cordoba'
+            multiValues(city).some(c => c.toLowerCase() === 'córdoba' || c.toLowerCase() === 'cordoba')
               ? 'bg-gray-900 text-white border-gray-900'
               : 'border-gray-300 text-gray-600 hover:border-gray-400',
           ].join(' ')}
@@ -1131,6 +1234,32 @@ export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEve
         </button>
       </div>
 
+      {/* Active filter chips (§11) — search/city are the only multi-value
+          dimensions here (status/noCity/drift are single toggle buttons
+          above, not chip-represented — consistent with how Events keeps
+          origin/visibility/temporal as single toggles, not chips, since
+          they're already single-valued exclusive choices). */}
+      {(multiValues(search).length > 0 || multiValues(city).length > 0) && (
+        <div className="px-4 py-1.5 bg-blue-50/50 border-b border-blue-100 flex flex-wrap items-center gap-2 flex-shrink-0">
+          <FilterChips
+            dimensionLabel="Nombre"
+            values={multiValues(search).map(v => ({ value: v, label: `"${v}"` }))}
+            onRemove={removeSearchTerm}
+          />
+          <FilterChips
+            dimensionLabel="Ciudad"
+            values={multiValues(city).map(v => ({ value: v }))}
+            onRemove={removeCityTerm}
+          />
+          <button
+            onClick={() => onFiltersChange({ search: null, city: null, page: 0 })}
+            className="ml-auto text-[10px] text-blue-400 hover:text-blue-700 underline"
+          >
+            Limpiar filtros
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto">
         {dupView ? (
           <DuplicateGroups
@@ -1152,7 +1281,14 @@ export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEve
                       <th
                         key={opt.value}
                         onClick={() => updateFilter({ order: opt.value })}
-                        className="px-2 py-2 text-left font-semibold text-gray-500 cursor-pointer select-none hover:text-gray-700 whitespace-nowrap"
+                        className={`px-2 py-2 font-semibold text-gray-500 cursor-pointer select-none hover:text-gray-700 whitespace-nowrap ${
+                          // Eventos is a right-aligned numeric column (see
+                          // VenueTableRow's matching <td> — text-right
+                          // font-mono) — the header must match that
+                          // alignment (UX loop 3 §10) or the count values
+                          // visually drift from their column.
+                          opt.value === 'events' ? 'text-right' : 'text-left'
+                        }`}
                         title={`Ordenar por ${opt.label}`}
                       >
                         {opt.column} <span className="text-gray-300">{order === opt.value ? '●' : '○'}</span>
@@ -1164,11 +1300,11 @@ export default function VenueCatalog({ filters, onFiltersChange, onNavigateToEve
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map(v => <VenueTableRow key={v.id} venue={v} onSelect={handleSelectVenue} />)}
+                  {rows.map(v => <VenueTableRow key={v.id} venue={v} onSelect={handleSelectVenue} onFilterByCity={filterByCity} />)}
                 </tbody>
               </table>
               <div className="md:hidden">
-                {rows.map(v => <VenueCard key={v.id} venue={v} onSelect={handleSelectVenue} />)}
+                {rows.map(v => <VenueCard key={v.id} venue={v} onSelect={handleSelectVenue} onFilterByCity={filterByCity} />)}
               </div>
             </>
           )

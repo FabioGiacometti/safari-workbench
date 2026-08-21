@@ -139,3 +139,114 @@ export function collectionStatus({ loading, error, isEmpty, loadingLabel = 'Carg
   if (isEmpty) return <p className="text-xs text-gray-400 p-4">{emptyLabel}</p>
   return null
 }
+
+// ---------------------------------------------------------------------------
+// UX loop 3 (chip filters) — CriteriaInput / FilterChips / FilterByValueAction
+//
+// Two real consumers from the start: EventCatalog.jsx and VenueCatalog.jsx
+// both need "type → Enter → chip, chips OR within a dimension, × removes
+// one" and "small icon that adds a filter criterion from a displayed value"
+// — see the loop spec §4/§9's explicit "at least two real consumers"
+// justification for a shared primitive here. Deliberately NOT a generic
+// query-builder: no boolean nesting, no parentheses, no dimension registry —
+// each caller still owns its own dimensions and how they map to filter state.
+// ---------------------------------------------------------------------------
+
+// CriteriaInput — text entry that does NOT filter on every keystroke. Enter
+// commits the trimmed, non-empty, de-duplicated value via onCommit and clears
+// the input; typing alone never calls onCommit. Distinct from SearchInput
+// above (which applies immediately) — the two model different interactions
+// and are not merged into one "sometimes-immediate" component.
+export function CriteriaInput({ value, onChange, onCommit, placeholder, className = '', testId }) {
+  return (
+    <input
+      type="text"
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onKeyDown={e => {
+        if (e.key !== 'Enter') return
+        const trimmed = value.trim()
+        if (!trimmed) return
+        onCommit(trimmed)
+        onChange('')
+      }}
+      placeholder={placeholder}
+      data-testid={testId}
+      className={`text-xs border border-gray-300 rounded px-2 py-1.5 focus:outline-none focus:border-blue-400 ${className}`}
+    />
+  )
+}
+
+// FilterChips — one dimension's active criteria, OR-joined visually when
+// there are 2+. `values` is a plain array of { value, label } (label
+// defaults to value). `onRemove(value)` removes exactly that one value.
+export function FilterChips({ dimensionLabel, values, onRemove }) {
+  if (!values || values.length === 0) return null
+  return (
+    <span className="inline-flex items-center gap-1 flex-wrap">
+      {values.length > 1 && <span className="text-[10px] text-gray-400">{dimensionLabel}:</span>}
+      {values.map(({ value, label }, i) => (
+        <span key={value} className="inline-flex items-center gap-1">
+          {i > 0 && <span className="text-[9px] text-gray-400 font-semibold">O</span>}
+          <span className="inline-flex items-center gap-1 bg-blue-50 text-blue-700 border border-blue-100 rounded px-1.5 py-0.5 text-[10px]">
+            {values.length === 1 && `${dimensionLabel}: `}{label ?? value}
+            <button
+              type="button"
+              onClick={() => onRemove(value)}
+              aria-label={`Quitar filtro ${dimensionLabel}: ${label ?? value}`}
+              className="text-blue-400 hover:text-blue-700 leading-none"
+            >
+              ✕
+            </button>
+          </span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
+// FilterByValueAction — the small "🔍 filter by this value" affordance used
+// next to a displayed value in a table cell or a detail field-grid row. A
+// button (not a link) so it never navigates; stopPropagation so it can sit
+// inside a clickable table row without also triggering the row's own
+// navigate-to-detail handler.
+export function FilterByValueAction({ label, onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={e => { e.stopPropagation(); onClick() }}
+      aria-label={`Filtrar por ${label}`}
+      title={`Filtrar por ${label}`}
+      className="text-gray-300 hover:text-blue-600 leading-none px-0.5 shrink-0"
+    >
+      🔍
+    </button>
+  )
+}
+
+// CopyButton — small "copy to clipboard" affordance for URL/id fields shown
+// in a detail panel. Two real consumers from the start: Event detail's
+// image/ticket/source URLs and (where present) Venue detail's image_url.
+export function CopyButton({ value, label = 'Copiar' }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        } catch {
+          // Clipboard API can be unavailable (insecure context, permissions) —
+          // failing silently is acceptable for a convenience action; the URL
+          // itself remains visible/selectable as a fallback.
+        }
+      }}
+      aria-label={`${label}: ${value}`}
+      className="text-[10px] text-blue-500 hover:text-blue-700"
+    >
+      {copied ? '✓ Copiado' : label}
+    </button>
+  )
+}

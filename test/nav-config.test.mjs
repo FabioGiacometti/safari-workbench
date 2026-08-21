@@ -5,6 +5,7 @@ import {
   isValidSection, resolveSection, sectionMeta, groupMeta,
   parseHash, buildHash, buildEntityHash,
   rememberSectionQuery, recallSectionQuery, resolveHashForSection,
+  encodeMultiValue, decodeMultiValue,
 } from '../src/nav-config.js'
 
 // Minimal in-memory sessionStorage stand-in — this test file runs under
@@ -876,6 +877,113 @@ describe('nav-config: collection filters survive entity selection (buildHash mer
       // to buildHash, never routed through resolveHashForSection.
       const hash = buildHash('crear-evento', null, { search: 'camilo', event: 'tm-xyz' })
       assert.equal(hash, '#/crear-evento?search=camilo&event=tm-xyz')
+    } finally { cleanup() }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// UX loop 3 (filter chips) — multi-value dimension encoding
+// ---------------------------------------------------------------------------
+describe('nav-config: encodeMultiValue / decodeMultiValue', () => {
+  test('encodes a list of values as a comma-joined string', () => {
+    assert.equal(encodeMultiValue(['camilo', 'nicolas']), 'camilo,nicolas')
+  })
+
+  test('encodes a single value with no trailing comma', () => {
+    assert.equal(encodeMultiValue(['camilo']), 'camilo')
+  })
+
+  test('encodes an empty/absent list as an empty string', () => {
+    assert.equal(encodeMultiValue([]), '')
+    assert.equal(encodeMultiValue(undefined), '')
+    assert.equal(encodeMultiValue(null), '')
+  })
+
+  test('encode trims whitespace and drops empty entries', () => {
+    assert.equal(encodeMultiValue([' camilo ', '', '  ', 'nicolas']), 'camilo,nicolas')
+  })
+
+  test('decodes a comma-joined string back into a trimmed array', () => {
+    assert.deepEqual(decodeMultiValue('camilo,nicolas'), ['camilo', 'nicolas'])
+    assert.deepEqual(decodeMultiValue(' camilo , nicolas '), ['camilo', 'nicolas'])
+  })
+
+  test('decode of a single value (no comma) round-trips as a 1-element array — backward compatible with every pre-loop-3 single-value URL', () => {
+    assert.deepEqual(decodeMultiValue('camilo'), ['camilo'])
+  })
+
+  test('decode of empty/absent input yields an empty array, never throws', () => {
+    assert.deepEqual(decodeMultiValue(''), [])
+    assert.deepEqual(decodeMultiValue(null), [])
+    assert.deepEqual(decodeMultiValue(undefined), [])
+  })
+
+  test('decode drops duplicate values', () => {
+    assert.deepEqual(decodeMultiValue('alpogo,alpogo,autoentrada'), ['alpogo', 'autoentrada'])
+  })
+
+  test('decode respects maxItems and maxLen caps, never throws on abuse input', () => {
+    const many = Array.from({ length: 50 }, (_, i) => `v${i}`).join(',')
+    assert.equal(decodeMultiValue(many, 5).length, 5)
+    assert.equal(decodeMultiValue('a'.repeat(500), 10, 20)[0].length, 20)
+  })
+
+  test('encode → decode round-trips exactly for ordinary values', () => {
+    const values = ['alpogo', 'autoentrada', 'ticketmaster']
+    assert.deepEqual(decodeMultiValue(encodeMultiValue(values)), values)
+  })
+})
+
+describe('nav-config: EventCatalog multi-value filter params (search/provider/status)', () => {
+  test('a single search term round-trips through parseHash/buildHash unchanged from the pre-loop-3 contract', () => {
+    const hash = buildHash('crear-evento', null, { search: 'camilo' })
+    assert.equal(hash, '#/crear-evento?search=camilo')
+    assert.equal(parseHash(hash).eventCatalog.search, 'camilo')
+  })
+
+  test('multiple search terms combine into one comma-joined URL param and parse back out as the same string', () => {
+    const hash = buildHash('crear-evento', null, { search: 'camilo,nicolas' })
+    assert.equal(hash, '#/crear-evento?search=camilo%2Cnicolas')
+    assert.equal(parseHash(hash).eventCatalog.search, 'camilo,nicolas')
+  })
+
+  test('multiple provider values round-trip the same way', () => {
+    const hash = buildHash('crear-evento', null, { provider: 'alpogo,autoentrada' })
+    assert.equal(parseHash(hash).eventCatalog.provider, 'alpogo,autoentrada')
+  })
+
+  test('multiple status values round-trip, dropping any value outside the known enum', () => {
+    const hash = buildHash('crear-evento', null, { status: 'draft,bogus,published' })
+    assert.equal(parseHash(hash).eventCatalog.status, 'draft,published')
+  })
+
+  test('a deep link with multi-value filters survives a full parseHash → buildHash → parseHash cycle', () => {
+    const first = parseHash('#/crear-evento?search=camilo%2Cnicolas&provider=alpogo%2Cautoentrada')
+    const rebuilt = buildHash('crear-evento', null, first.eventCatalog)
+    const second = parseHash(rebuilt)
+    assert.equal(second.eventCatalog.search, first.eventCatalog.search)
+    assert.equal(second.eventCatalog.provider, first.eventCatalog.provider)
+  })
+})
+
+describe('nav-config: VenueCatalog multi-value filter params (search/city)', () => {
+  test('multiple city values round-trip through parseHash/buildHash', () => {
+    const hash = buildHash('venues-catalog', null, { city: 'Córdoba,Rosario' })
+    const parsed = parseHash(hash).venueCatalog
+    assert.equal(parsed.city, 'Córdoba,Rosario')
+  })
+
+  test('multiple search (venue name) values round-trip', () => {
+    const hash = buildHash('venues-catalog', null, { search: 'teatro,estadio' })
+    assert.equal(parseHash(hash).venueCatalog.search, 'teatro,estadio')
+  })
+
+  test('sidebar restoration (resolveHashForSection) preserves multi-value filters, same as any other filter', () => {
+    const cleanup = installFakeSessionStorage()
+    try {
+      rememberSectionQuery('venues-catalog', 'city=C%C3%B3rdoba%2CRosario&status=active')
+      const hash = resolveHashForSection('venues-catalog', '')
+      assert.equal(hash, '#/venues-catalog?city=C%C3%B3rdoba%2CRosario&status=active')
     } finally { cleanup() }
   })
 })

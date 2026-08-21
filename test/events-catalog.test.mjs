@@ -24,7 +24,7 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   parseListQuery, parseDateParam, escapeIlike, isManualId, isManualEvent, todayPartsInBuenosAires,
-  applySort,
+  applySort, applySharedFilters,
 } from '../src/api/handlers/events.js'
 
 // ---------------------------------------------------------------------------
@@ -167,6 +167,109 @@ describe('applySort', () => {
 })
 
 // ---------------------------------------------------------------------------
+// applySharedFilters — UX loop 3 boolean semantics: different DIMENSIONS
+// combine with AND (each is its own filter call on the same query builder,
+// which Postgrest/Supabase AND-combines); multiple VALUES within one
+// dimension combine with OR (.in() for provider/status, chained .ilike()
+// via .or() is NOT used for search — see the module's own comment: multiple
+// search terms use N separate .ilike() calls, which AND-combine, by design —
+// "Título contains X AND Título contains Y", not OR).
+// ---------------------------------------------------------------------------
+function fakeFilterQuery() {
+  const calls = []
+  const q = {}
+  for (const method of ['eq', 'neq', 'in', 'ilike', 'is', 'not', 'or', 'gt']) {
+    q[method] = (...args) => { calls.push({ method, args }); return q }
+  }
+  return { q, calls }
+}
+
+describe('applySharedFilters: search — multiple terms combine with AND', () => {
+  test('a single search term issues exactly one ilike(title) call', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: ['camilo'], provider: [], status: [] })
+    const titleCalls = calls.filter(c => c.method === 'ilike' && c.args[0] === 'title')
+    assert.equal(titleCalls.length, 1)
+    assert.equal(titleCalls[0].args[1], '%camilo%')
+  })
+
+  test('two search terms issue two separate ilike(title) calls on the same query — AND semantics, not OR', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: ['camilo', 'nicolas'], provider: [], status: [] })
+    const titleCalls = calls.filter(c => c.method === 'ilike' && c.args[0] === 'title')
+    assert.equal(titleCalls.length, 2)
+    assert.deepEqual(titleCalls.map(c => c.args[1]), ['%camilo%', '%nicolas%'])
+  })
+
+  test('an empty search array issues no ilike(title) call at all', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: [], status: [] })
+    assert.equal(calls.filter(c => c.method === 'ilike' && c.args[0] === 'title').length, 0)
+  })
+
+  test('skip.search suppresses every search term, even with multiple terms present', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: ['camilo', 'nicolas'], provider: [], status: [] }, { search: true })
+    assert.equal(calls.filter(c => c.method === 'ilike' && c.args[0] === 'title').length, 0)
+  })
+})
+
+describe('applySharedFilters: provider/status — multiple values combine with OR', () => {
+  test('a single provider value uses .eq (identical SQL to the pre-loop-3 single-value contract)', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: ['alpogo'], status: [] })
+    assert.deepEqual(calls.find(c => c.method === 'eq' && c.args[0] === 'provider')?.args, ['provider', 'alpogo'])
+    assert.equal(calls.some(c => c.method === 'in' && c.args[0] === 'provider'), false)
+  })
+
+  test('two provider values use one .in() call — OR within the dimension', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: ['alpogo', 'autoentrada'], status: [] })
+    const inCall = calls.find(c => c.method === 'in' && c.args[0] === 'provider')
+    assert.deepEqual(inCall?.args, ['provider', ['alpogo', 'autoentrada']])
+    assert.equal(calls.some(c => c.method === 'eq' && c.args[0] === 'provider'), false)
+  })
+
+  test('a single status value "none" still uses .is(status, null), not .eq', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: [], status: ['none'] })
+    assert.deepEqual(calls.find(c => c.method === 'is')?.args, ['status', null])
+  })
+
+  test('two status values use .in(), excluding the "none" sentinel (not expressible inside .in())', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: [], status: ['draft', 'published'] })
+    const inCall = calls.find(c => c.method === 'in' && c.args[0] === 'status')
+    assert.deepEqual(inCall?.args, ['status', ['draft', 'published']])
+  })
+
+  test('empty provider/status arrays issue no eq/in call for that dimension', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, { search: [], provider: [], status: [] })
+    assert.equal(calls.some(c => c.args[0] === 'provider'), false)
+    assert.equal(calls.some(c => c.args[0] === 'status'), false)
+  })
+})
+
+describe('applySharedFilters: different dimensions combine with AND', () => {
+  test('city (AND) + provider OR-set (2 values) + search AND-terms (2 terms) all apply simultaneously on one query', () => {
+    const { q, calls } = fakeFilterQuery()
+    applySharedFilters(q, {
+      search: ['camilo', 'nicolas'],
+      provider: ['alpogo', 'autoentrada'],
+      status: [],
+      city: 'Córdoba',
+    })
+    // Each dimension's own filter call(s) are present together — Postgrest/
+    // Supabase AND-combines separate calls on the same query builder, so
+    // their co-presence here IS the AND-across-dimensions contract.
+    assert.equal(calls.filter(c => c.method === 'ilike' && c.args[0] === 'title').length, 2)
+    assert.ok(calls.some(c => c.method === 'in' && c.args[0] === 'provider'))
+    assert.ok(calls.some(c => c.method === 'ilike' && c.args[0] === 'city'))
+  })
+})
+
+// ---------------------------------------------------------------------------
 // parseListQuery — pagination boundaries
 // ---------------------------------------------------------------------------
 describe('parseListQuery: pagination boundaries', () => {
@@ -207,18 +310,30 @@ describe('parseListQuery: pagination boundaries', () => {
 // parseListQuery — search escaping / string filters
 // ---------------------------------------------------------------------------
 describe('parseListQuery: search and string filters', () => {
+  // search/provider are now arrays (UX loop 3 — multiple values combine
+  // within a dimension; see parseMultiValue). A single value round-trips as
+  // a 1-element array — every pre-existing single-value caller/URL still
+  // works, only the return shape changed from scalar to array.
   test('search is trimmed', () => {
-    assert.equal(parseListQuery({ search: '  rock  ' }).search, 'rock')
+    assert.deepEqual(parseListQuery({ search: '  rock  ' }).search, ['rock'])
   })
 
-  test('search is capped at 100 chars', () => {
+  test('search is capped at 100 chars per term', () => {
     const long = 'a'.repeat(500)
-    assert.equal(parseListQuery({ search: long }).search.length, 100)
+    assert.equal(parseListQuery({ search: long }).search[0].length, 100)
   })
 
-  test('provider/city are trimmed and length-capped', () => {
-    assert.equal(parseListQuery({ provider: '  ticketmaster  ' }).provider, 'ticketmaster')
+  test('multiple comma-joined search terms are parsed as separate AND terms', () => {
+    assert.deepEqual(parseListQuery({ search: 'camilo,nicolas' }).search, ['camilo', 'nicolas'])
+  })
+
+  test('provider is trimmed and length-capped; city is trimmed and length-capped', () => {
+    assert.deepEqual(parseListQuery({ provider: '  ticketmaster  ' }).provider, ['ticketmaster'])
     assert.equal(parseListQuery({ city: '  Córdoba  ' }).city, 'Córdoba')
+  })
+
+  test('multiple comma-joined provider values are parsed as separate OR values', () => {
+    assert.deepEqual(parseListQuery({ provider: 'alpogo,autoentrada' }).provider, ['alpogo', 'autoentrada'])
   })
 
   test('venue_id passes through trimmed', () => {
@@ -241,16 +356,16 @@ describe('parseListQuery: search and string filters', () => {
   })
 
   test('status is validated against the enum, not merely trimmed', () => {
-    assert.equal(parseListQuery({ status: ' draft ' }).status, 'draft')
+    assert.deepEqual(parseListQuery({ status: ' draft ' }).status, ['draft'])
   })
 
-  test('absent filters default to empty string, not undefined/null', () => {
+  test('absent filters default to an empty array (search/provider/status) or empty string (city/venueId)', () => {
     const r = parseListQuery({})
-    assert.equal(r.search, '')
-    assert.equal(r.provider, '')
+    assert.deepEqual(r.search, [])
+    assert.deepEqual(r.provider, [])
     assert.equal(r.city, '')
     assert.equal(r.venueId, '')
-    assert.equal(r.status, '')
+    assert.deepEqual(r.status, [])
   })
 })
 
@@ -259,44 +374,48 @@ describe('parseListQuery: search and string filters', () => {
 // ---------------------------------------------------------------------------
 describe('parseListQuery: status filter', () => {
   test('accepts every documented manual-lifecycle value', () => {
-    assert.equal(parseListQuery({ status: 'draft' }).status, 'draft')
-    assert.equal(parseListQuery({ status: 'published' }).status, 'published')
-    assert.equal(parseListQuery({ status: 'cancelled' }).status, 'cancelled')
+    assert.deepEqual(parseListQuery({ status: 'draft' }).status, ['draft'])
+    assert.deepEqual(parseListQuery({ status: 'published' }).status, ['published'])
+    assert.deepEqual(parseListQuery({ status: 'cancelled' }).status, ['cancelled'])
   })
 
   test('accepts "none" as the documented sentinel for NULL/unmanaged status', () => {
-    assert.equal(parseListQuery({ status: 'none' }).status, 'none')
+    assert.deepEqual(parseListQuery({ status: 'none' }).status, ['none'])
   })
 
   test('empty string means "no status filter", same as omitting the param', () => {
-    assert.equal(parseListQuery({ status: '' }).status, '')
-    assert.equal(parseListQuery({}).status, '')
+    assert.deepEqual(parseListQuery({ status: '' }).status, [])
+    assert.deepEqual(parseListQuery({}).status, [])
   })
 
   test('an unrecognized status value is dropped (no filter), not passed through raw', () => {
     // Unlike origin/temporal/sort, an invalid status must not silently
     // coerce to some default that could narrow results unexpectedly — it is
     // simply not applied, exactly as if the param were absent.
-    assert.equal(parseListQuery({ status: 'archived' }).status, '')
-    assert.equal(parseListQuery({ status: 'bogus' }).status, '')
-    assert.equal(parseListQuery({ status: 'NULL' }).status, '') // case-sensitive, not the SQL keyword
+    assert.deepEqual(parseListQuery({ status: 'archived' }).status, [])
+    assert.deepEqual(parseListQuery({ status: 'bogus' }).status, [])
+    assert.deepEqual(parseListQuery({ status: 'NULL' }).status, []) // case-sensitive, not the SQL keyword
+  })
+
+  test('a mix of valid and invalid comma-joined status values keeps only the valid ones', () => {
+    assert.deepEqual(parseListQuery({ status: 'draft,bogus,published' }).status, ['draft', 'published'])
   })
 
   test('status combines with origin without cross-interference', () => {
     const manual = parseListQuery({ origin: 'manual', status: 'published' })
     assert.equal(manual.origin, 'manual')
-    assert.equal(manual.status, 'published')
+    assert.deepEqual(manual.status, ['published'])
 
     const provider = parseListQuery({ origin: 'provider', status: 'none' })
     assert.equal(provider.origin, 'provider')
-    assert.equal(provider.status, 'none')
+    assert.deepEqual(provider.status, ['none'])
   })
 
   test('status combines with provider filter (no incompatibility rule, unlike manual-origin+provider)', () => {
     const r = parseListQuery({ provider: 'ticketmaster', status: 'none' })
     assert.equal(r.error, undefined)
-    assert.equal(r.provider, 'ticketmaster')
-    assert.equal(r.status, 'none')
+    assert.deepEqual(r.provider, ['ticketmaster'])
+    assert.deepEqual(r.status, ['none'])
   })
 })
 
